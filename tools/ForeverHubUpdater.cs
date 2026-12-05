@@ -126,6 +126,7 @@ namespace ForeverHubUpdaterApp
             this.BackColor = colBg;
             this.ForeColor = colText;
             this.Font = new Font("Segoe UI", 9F);
+            try { this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             // Header
             Panel top = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = colBg };

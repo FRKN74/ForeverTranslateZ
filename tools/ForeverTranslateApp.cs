@@ -835,7 +835,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.3";
+        private const string APP_VERSION = "2.1.4";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -1273,21 +1273,41 @@ namespace ForeverTranslateApp
                 BackColor = colBtn,
                 ForeColor = colText,
                 Location = new Point(12, 88),
-                Size = new Size(190, 26),
+                Size = new Size(158, 26),
                 Cursor = Cursors.Hand
             };
             btnLockOverlay.FlatAppearance.BorderSize = 0;
             btnLockOverlay.Click += delegate { ToggleOverlayLock(); };
             card2.Controls.Add(btnLockOverlay);
 
+            Button btnShowReset = new Button
+            {
+                Text = "Sohbeti Goster",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(22, 130, 72),
+                ForeColor = Color.White,
+                Location = new Point(176, 88),
+                Size = new Size(106, 26),
+                Cursor = Cursors.Hand
+            };
+            btnShowReset.FlatAppearance.BorderSize = 0;
+            btnShowReset.Click += delegate
+            {
+                chkLiveOverlay.Checked = true;
+                overlay.Show();
+                overlay.ResetToVisibleScreen();
+                SaveOverlayBounds();
+            };
+            card2.Controls.Add(btnShowReset);
+
             Button btnClearOv = new Button
             {
-                Text = "Overlay Temizle",
+                Text = "Temizle",
                 FlatStyle = FlatStyle.Flat,
                 BackColor = colBtn,
                 ForeColor = colText,
-                Location = new Point(210, 88),
-                Size = new Size(120, 26),
+                Location = new Point(288, 88),
+                Size = new Size(80, 26),
                 Cursor = Cursors.Hand
             };
             btnClearOv.FlatAppearance.BorderSize = 0;
@@ -1300,8 +1320,8 @@ namespace ForeverTranslateApp
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(20, 85, 115),
                 ForeColor = Color.White,
-                Location = new Point(340, 88),
-                Size = new Size(156, 26),
+                Location = new Point(374, 88),
+                Size = new Size(122, 26),
                 Cursor = Cursors.Hand
             };
             btnTray.FlatAppearance.BorderSize = 0;

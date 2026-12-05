@@ -20,7 +20,7 @@ Start-Sleep -Milliseconds 300
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & $csc /nologo /target:winexe /optimize+ `
-  /win32icon:tools\ftz.ico `
+  /win32icon:tools\hub_f.ico `
   /r:System.Windows.Forms.dll `
   /r:System.Drawing.dll `
   /r:System.IO.Compression.FileSystem.dll `

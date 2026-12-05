@@ -1,0 +1,16 @@
+# .NET build artifacts
+bin/
+obj/
+publish/
+*.user
+*.suo
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Release artifacts
+*.zip
+*.exe

@@ -1,0 +1,2300 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace ForeverTranslateApp
+{
+    static class Program
+    {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [STAThread]
+        static void Main()
+        {
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, "ForeverTranslate_SingleInstance", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    MessageBox.Show("Forever Translate zaten arka planda calisiyor (sag alt sistem tepsisini kontrol edin).",
+                        "Forever Translate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                try { SetProcessDPIAware(); } catch { }
+                try
+                {
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                    ServicePointManager.DefaultConnectionLimit = 16;
+                    ServicePointManager.Expect100Continue = false;
+                }
+                catch { }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new TranslatorForm());
+            }
+        }
+    }
+
+    static class IconHelper
+    {
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        public static Icon CreateFTIcon(int size)
+        {
+            using (Bitmap bmp = new Bitmap(size, size))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(255, 11, 17, 27)))
+                using (Pen border = new Pen(Color.FromArgb(255, 0, 212, 255), 3f))
+                {
+                    g.FillRectangle(bg, 3, 3, size - 7, size - 7);
+                    g.DrawRectangle(border, 3, 3, size - 7, size - 7);
+                }
+                using (Font f = new Font("Segoe UI", size * 0.36f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (SolidBrush fg = new SolidBrush(Color.FromArgb(255, 94, 234, 212)))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    g.DrawString("FT", f, fg, new RectangleF(0, 1, size, size), sf);
+                }
+                IntPtr hIcon = bmp.GetHicon();
+                try { return (Icon)Icon.FromHandle(hIcon).Clone(); }
+                finally { DestroyIcon(hIcon); }
+            }
+        }
+    }
+
+    // =====================================================================
+    // CANLI TURKCE SOHBET OVERLAY (4 Sekme + Surukle/Boyutlandir + Kayitli Konum)
+    // =====================================================================
+    public class LiveOverlayForm : Form
+    {
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_LAYERED = 0x80000;
+        private const int WS_EX_TRANSPARENT = 0x20;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
+        private const int WM_NCHITTEST = 0x0084;
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_NOACTIVATE = 3;
+        private const int HTCAPTION = 2;
+        private const int HTLEFT = 10;
+        private const int HTRIGHT = 11;
+        private const int HTTOP = 12;
+        private const int HTTOPLEFT = 13;
+        private const int HTTOPRIGHT = 14;
+        private const int HTBOTTOM = 15;
+        private const int HTBOTTOMLEFT = 16;
+        private const int HTBOTTOMRIGHT = 17;
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+
+        private const int WM_VSCROLL = 0x0115;
+        private const int SB_LINEUP = 0;
+        private const int SB_LINEDOWN = 1;
+        private const int SB_PAGEUP = 2;
+        private const int SB_PAGEDOWN = 3;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private bool draggingMove = false;
+        private Point dragStartCursor;
+        private Point dragStartFormLoc;
+
+        private bool draggingResize = false;
+        private Point resizeStartCursor;
+        private Size resizeStartSize;
+
+        private readonly Panel headerPanel;
+        private readonly Panel tabPanel;
+        private readonly Label lblHdr;
+        private readonly Label btnRefresh;
+        private readonly Button btnCollapse;
+        private readonly RichTextBox rtb;
+        private readonly Label lblGrip;
+        private readonly Dictionary<string, Label> tabButtons = new Dictionary<string, Label>();
+        private readonly Dictionary<string, Color> tabBorderColors = new Dictionary<string, Color>();
+        private readonly Dictionary<string, int> unreadCounts = new Dictionary<string, int>
+        {
+            { "genel", 0 }, { "parti", 0 }, { "whisper", 0 }
+        };
+        private string activeTab = "all";
+
+        private bool isLocked = true;
+        private bool isCollapsed = false;
+        private bool isTransparentApplied = true;
+        private readonly System.Windows.Forms.Timer hoverTimer;
+        private int expandedHeight = 215;
+        private bool showOriginalLine = false;
+
+        private readonly List<OverlayEntry> entries = new List<OverlayEntry>();
+        private const int MAX_ENTRIES = 60;
+
+        private readonly Font fntTime   = new Font("Consolas", 8.2F, FontStyle.Regular);
+        private readonly Font fntTag    = new Font("Segoe UI", 9F, FontStyle.Bold);
+        private readonly Font fntSender = new Font("Segoe UI", 9.2F, FontStyle.Bold);
+        private readonly Font fntText   = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+        private readonly Font fntOrig   = new Font("Segoe UI", 8F, FontStyle.Italic);
+
+        public Action OnBoundsSaved;
+        public Action OnRefreshClicked;
+
+        private class OverlayEntry
+        {
+            public string TimeStr;
+            public string TabGroup;
+            public string ChannelTag;
+            public Color ChannelColor;
+            public string Sender;
+            public string Original;
+            public string Translated;
+        }
+
+        public LiveOverlayForm()
+        {
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.ShowInTaskbar = false;
+            this.TopMost = true;
+            this.StartPosition = FormStartPosition.Manual;
+            this.MinimumSize = new Size(260, 26);
+            this.Size = new Size(460, 215);
+            this.BackColor = Color.FromArgb(13, 17, 26);
+            this.Opacity = 0.86;
+            this.Padding = new Padding(2);
+
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            this.Location = new Point(22, wa.Bottom - this.Height - 240);
+
+            headerPanel = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 22,
+                BackColor = Color.FromArgb(22, 28, 42)
+            };
+            this.Controls.Add(headerPanel);
+
+            btnCollapse = new Button
+            {
+                Text = "-",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(36, 46, 68),
+                ForeColor = Color.FromArgb(230, 236, 246),
+                Font = new Font("Consolas", 9F, FontStyle.Bold),
+                Size = new Size(22, 18),
+                Dock = DockStyle.Right,
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            btnCollapse.FlatAppearance.BorderSize = 0;
+            btnCollapse.Click += delegate { ToggleCollapse(); };
+            headerPanel.Controls.Add(btnCollapse);
+
+            btnRefresh = new Label
+            {
+                Text = "Yenile",
+                BackColor = Color.FromArgb(32, 54, 86),
+                ForeColor = Color.FromArgb(145, 225, 255),
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Width = 52,
+                Dock = DockStyle.Right,
+                Cursor = Cursors.Hand
+            };
+            btnRefresh.Click += delegate { if (OnRefreshClicked != null) OnRefreshClicked(); };
+            headerPanel.Controls.Add(btnRefresh);
+
+            Button btnScrollDown = new Button
+            {
+                Text = "▼",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(30, 40, 60),
+                ForeColor = Color.FromArgb(190, 210, 235),
+                Font = new Font("Segoe UI", 7.5F, FontStyle.Bold),
+                Size = new Size(22, 18),
+                Dock = DockStyle.Right,
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            btnScrollDown.FlatAppearance.BorderSize = 0;
+            btnScrollDown.Click += delegate { ScrollFeed(false); };
+            headerPanel.Controls.Add(btnScrollDown);
+
+            Button btnScrollUp = new Button
+            {
+                Text = "▲",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(30, 40, 60),
+                ForeColor = Color.FromArgb(190, 210, 235),
+                Font = new Font("Segoe UI", 7.5F, FontStyle.Bold),
+                Size = new Size(22, 18),
+                Dock = DockStyle.Right,
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            btnScrollUp.FlatAppearance.BorderSize = 0;
+            btnScrollUp.Click += delegate { ScrollFeed(true); };
+            headerPanel.Controls.Add(btnScrollUp);
+
+            lblHdr = new Label
+            {
+                Text = "Forever Translate — Canli Turkce Sohbet",
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(240, 195, 75),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(6, 0, 0, 0),
+                Cursor = Cursors.SizeAll
+            };
+            MouseEventHandler dragDown = delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    draggingMove = true;
+                    dragStartCursor = Cursor.Position;
+                    dragStartFormLoc = this.Location;
+                }
+            };
+            MouseEventHandler dragMove = delegate(object s, MouseEventArgs e)
+            {
+                if (draggingMove)
+                {
+                    Point cur = Cursor.Position;
+                    this.Location = new Point(
+                        dragStartFormLoc.X + (cur.X - dragStartCursor.X),
+                        dragStartFormLoc.Y + (cur.Y - dragStartCursor.Y));
+                }
+            };
+            MouseEventHandler dragUp = delegate(object s, MouseEventArgs e)
+            {
+                if (draggingMove)
+                {
+                    draggingMove = false;
+                    if (OnBoundsSaved != null) OnBoundsSaved();
+                }
+            };
+            lblHdr.MouseDown += dragDown;
+            lblHdr.MouseMove += dragMove;
+            lblHdr.MouseUp += dragUp;
+            headerPanel.MouseDown += dragDown;
+            headerPanel.MouseMove += dragMove;
+            headerPanel.MouseUp += dragUp;
+            headerPanel.Controls.Add(lblHdr);
+            lblHdr.BringToFront();
+
+            // 4 esit sekme: Tumu | Genel | Parti | Whisper
+            tabPanel = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 30,
+                Padding = new Padding(4, 3, 4, 3),
+                BackColor = Color.FromArgb(18, 23, 35)
+            };
+            this.Controls.Add(tabPanel);
+            tabPanel.BringToFront();
+
+            TableLayoutPanel tabGrid = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 4,
+                RowCount = 1,
+                BackColor = Color.FromArgb(18, 23, 35),
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            for (int c = 0; c < 4; c++)
+                tabGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
+            tabGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            tabPanel.Controls.Add(tabGrid);
+
+            string[][] tabDefs = new string[][]
+            {
+                new string[] { "all",     "Tumu" },
+                new string[] { "genel",   "Genel" },
+                new string[] { "parti",   "Parti" },
+                new string[] { "whisper", "Whisper" },
+            };
+            for (int i = 0; i < tabDefs.Length; i++)
+            {
+                string key = tabDefs[i][0];
+                string label = tabDefs[i][1];
+                Label tb = new Label
+                {
+                    Text = label,
+                    Dock = DockStyle.Fill,
+                    Margin = new Padding(2, 0, 2, 0),
+                    Padding = new Padding(0),
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    BackColor = Color.FromArgb(26, 33, 50),
+                    ForeColor = Color.FromArgb(200, 210, 228),
+                    Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                    Cursor = Cursors.Hand,
+                    AutoSize = false
+                };
+                tb.Paint += delegate(object s, PaintEventArgs pe)
+                {
+                    Color bc = tabBorderColors.ContainsKey(key) ? tabBorderColors[key] : Color.FromArgb(50, 62, 86);
+                    using (Pen pen = new Pen(bc, 1))
+                        pe.Graphics.DrawRectangle(pen, 0, 0, tb.Width - 1, tb.Height - 1);
+                };
+                tb.Click += delegate { SelectTab(key); };
+                tabGrid.Controls.Add(tb, i, 0);
+                tabButtons[key] = tb;
+                tabBorderColors[key] = Color.FromArgb(50, 62, 86);
+            }
+            UpdateTabStyles();
+
+            rtb = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(13, 17, 26),
+                ForeColor = Color.FromArgb(238, 242, 250),
+                BorderStyle = BorderStyle.None,
+                ReadOnly = true,
+                ScrollBars = RichTextBoxScrollBars.Vertical,
+                Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
+                TabStop = false
+            };
+            this.Controls.Add(rtb);
+            rtb.BringToFront();
+
+            lblGrip = new Label
+            {
+                Text = "◢",
+                Font = new Font("Segoe UI", 11F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(240, 180, 41),
+                BackColor = Color.FromArgb(28, 36, 54),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Size = new Size(20, 20),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+                Location = new Point(this.ClientSize.Width - 21, this.ClientSize.Height - 21),
+                Cursor = Cursors.SizeNWSE,
+                Visible = true
+            };
+            lblGrip.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (!isCollapsed && e.Button == MouseButtons.Left)
+                {
+                    draggingResize = true;
+                    resizeStartCursor = Cursor.Position;
+                    resizeStartSize = this.Size;
+                }
+            };
+            lblGrip.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (draggingResize && !isCollapsed)
+                {
+                    Point cur = Cursor.Position;
+                    int newW = Math.Max(260, Math.Min(1400, resizeStartSize.Width + (cur.X - resizeStartCursor.X)));
+                    int newH = Math.Max(90, Math.Min(900, resizeStartSize.Height + (cur.Y - resizeStartCursor.Y)));
+                    this.Size = new Size(newW, newH);
+                    expandedHeight = newH;
+                }
+            };
+            lblGrip.MouseUp += delegate(object s, MouseEventArgs e)
+            {
+                if (draggingResize)
+                {
+                    draggingResize = false;
+                    if (OnBoundsSaved != null) OnBoundsSaved();
+                }
+            };
+            this.Controls.Add(lblGrip);
+            lblGrip.BringToFront();
+
+            this.ResizeEnd += delegate
+            {
+                if (!isCollapsed && this.Height >= 60) expandedHeight = this.Height;
+                if (OnBoundsSaved != null) OnBoundsSaved();
+            };
+            this.Move += delegate
+            {
+                if (!isLocked && OnBoundsSaved != null) OnBoundsSaved();
+            };
+            this.SizeChanged += delegate
+            {
+                lblGrip.Location = new Point(this.ClientSize.Width - 19, this.ClientSize.Height - 19);
+                this.Invalidate();
+            };
+            this.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(isLocked ? Color.FromArgb(65, 80, 110) : Color.FromArgb(240, 180, 41), 1))
+                    e.Graphics.DrawRectangle(p, 0, 0, this.Width - 1, this.Height - 1);
+            };
+
+            // Kilitliyken bile fare ust cubuk/sekmelerin ustune gelince tiklanabilir yap (WoW odagini calaz)
+            hoverTimer = new System.Windows.Forms.Timer { Interval = 45 };
+            hoverTimer.Tick += delegate { UpdateSmartClickThrough(); };
+            hoverTimer.Start();
+            this.FormClosed += delegate { hoverTimer.Stop(); };
+        }
+
+        private void ScrollFeed(bool up)
+        {
+            if (rtb == null || !rtb.IsHandleCreated) return;
+            for (int i = 0; i < 3; i++)
+                SendMessage(rtb.Handle, WM_VSCROLL, (IntPtr)(up ? SB_LINEUP : SB_LINEDOWN), IntPtr.Zero);
+        }
+
+        private void UpdateSmartClickThrough()
+        {
+            if (!this.IsHandleCreated || !this.Visible || !isLocked) return;
+            if (draggingMove || draggingResize)
+            {
+                if (isTransparentApplied) ApplyTransparentStyle(false);
+                return;
+            }
+            Point cur = Cursor.Position;
+            int interactiveBottom = headerPanel.Height + (tabPanel.Visible ? tabPanel.Height : 0) + 6;
+            Rectangle topBarScreen = new Rectangle(this.Left, this.Top, this.Width, interactiveBottom);
+            // Sag kenar kaydirma cubugu (26px) + sag alt boyut tutamaci her zaman aktif
+            Rectangle scrollStripScreen = new Rectangle(this.Right - 26, this.Top, 26, this.Height);
+            bool overInteractive = topBarScreen.Contains(cur) || (!isCollapsed && scrollStripScreen.Contains(cur));
+            bool wantTransparent = !overInteractive;
+            if (wantTransparent != isTransparentApplied)
+            {
+                ApplyTransparentStyle(wantTransparent);
+            }
+        }
+
+        private void ApplyTransparentStyle(bool transparent)
+        {
+            isTransparentApplied = transparent;
+            if (!this.IsHandleCreated) return;
+            int style = GetWindowLong(this.Handle, GWL_EXSTYLE);
+            style |= WS_EX_LAYERED | WS_EX_NOACTIVATE;
+            if (transparent) style |= WS_EX_TRANSPARENT;
+            else style &= ~WS_EX_TRANSPARENT;
+            SetWindowLong(this.Handle, GWL_EXSTYLE, style);
+            SetWindowPos(this.Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_LAYERED | WS_EX_NOACTIVATE;
+                if (isLocked) cp.ExStyle |= WS_EX_TRANSPARENT;
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (isLocked && m.Msg == WM_MOUSEACTIVATE)
+            {
+                m.Result = (IntPtr)MA_NOACTIVATE;
+                return;
+            }
+            if (!isLocked && m.Msg == WM_NCHITTEST)
+            {
+                Point pt = this.PointToClient(new Point(m.LParam.ToInt32() & 0xFFFF, (m.LParam.ToInt32() >> 16) & 0xFFFF));
+                const int grip = 10;
+                if (!isCollapsed)
+                {
+                    if (pt.X >= this.ClientSize.Width - 16 && pt.Y >= this.ClientSize.Height - 16) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
+                    if (pt.X <= grip && pt.Y <= grip) { m.Result = (IntPtr)HTTOPLEFT; return; }
+                    if (pt.X >= this.ClientSize.Width - grip && pt.Y <= grip) { m.Result = (IntPtr)HTTOPRIGHT; return; }
+                    if (pt.X <= grip && pt.Y >= this.ClientSize.Height - grip) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
+                    if (pt.X <= grip) { m.Result = (IntPtr)HTLEFT; return; }
+                    if (pt.X >= this.ClientSize.Width - grip) { m.Result = (IntPtr)HTRIGHT; return; }
+                    if (pt.Y <= grip) { m.Result = (IntPtr)HTTOP; return; }
+                    if (pt.Y >= this.ClientSize.Height - grip) { m.Result = (IntPtr)HTBOTTOM; return; }
+                }
+                if (pt.Y <= headerPanel.Height + 4 && pt.X < this.ClientSize.Width - 28)
+                {
+                    m.Result = (IntPtr)HTCAPTION;
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+        }
+
+        public void SetShowOriginal(bool show) { showOriginalLine = show; Redraw(); }
+
+        public void ToggleCollapse()
+        {
+            isCollapsed = !isCollapsed;
+            if (isCollapsed)
+            {
+                if (this.Height >= 60) expandedHeight = this.Height;
+                tabPanel.Visible = false;
+                rtb.Visible = false;
+                lblGrip.Visible = false;
+                this.Height = 26;
+                btnCollapse.Text = "+";
+            }
+            else
+            {
+                tabPanel.Visible = true;
+                rtb.Visible = true;
+                this.Height = Math.Max(110, expandedHeight);
+                lblGrip.Visible = !isLocked;
+                btnCollapse.Text = "-";
+            }
+        }
+
+        public void SelectTab(string tabKey)
+        {
+            activeTab = tabKey;
+            if (tabKey == "all")
+            {
+                unreadCounts["genel"] = 0; unreadCounts["parti"] = 0; unreadCounts["whisper"] = 0;
+            }
+            else if (unreadCounts.ContainsKey(tabKey))
+            {
+                unreadCounts[tabKey] = 0;
+            }
+            UpdateTabStyles();
+            Redraw();
+        }
+
+        private void UpdateTabStyles()
+        {
+            string[][] defs = new string[][]
+            {
+                new string[] { "all",     "Tumu" },
+                new string[] { "genel",   "Genel" },
+                new string[] { "parti",   "Parti" },
+                new string[] { "whisper", "Whisper" },
+            };
+            foreach (string[] d in defs)
+            {
+                string k = d[0];
+                Label b;
+                if (!tabButtons.TryGetValue(k, out b)) continue;
+                bool active = (k == activeTab);
+                int unread = unreadCounts.ContainsKey(k) ? unreadCounts[k] : 0;
+                b.Text = (unread > 0 && !active) ? (d[1] + " (" + unread + ")") : d[1];
+                if (active)
+                {
+                    b.BackColor = Color.FromArgb(42, 62, 96);
+                    b.ForeColor = Color.FromArgb(255, 215, 75);
+                    tabBorderColors[k] = Color.FromArgb(240, 185, 50);
+                }
+                else if (unread > 0)
+                {
+                    b.BackColor = Color.FromArgb(30, 48, 40);
+                    b.ForeColor = Color.FromArgb(110, 245, 145);
+                    tabBorderColors[k] = Color.FromArgb(70, 190, 105);
+                }
+                else
+                {
+                    b.BackColor = Color.FromArgb(24, 30, 46);
+                    b.ForeColor = Color.FromArgb(185, 198, 220);
+                    tabBorderColors[k] = Color.FromArgb(46, 56, 78);
+                }
+                b.Invalidate();
+            }
+        }
+
+        public void SetLocked(bool locked)
+        {
+            isLocked = locked;
+            draggingMove = false;
+            draggingResize = false;
+            if (this.IsHandleCreated)
+            {
+                int style = GetWindowLong(this.Handle, GWL_EXSTYLE);
+                if (locked)
+                {
+                    style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+                    isTransparentApplied = true;
+                }
+                else
+                {
+                    style &= ~WS_EX_TRANSPARENT;
+                    style &= ~WS_EX_NOACTIVATE;
+                    isTransparentApplied = false;
+                }
+                SetWindowLong(this.Handle, GWL_EXSTYLE, style);
+                SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+            }
+            lblHdr.Text = "Canli Turkce Sohbet  (surukle: tasi)";
+            lblHdr.ForeColor = locked ? Color.FromArgb(190, 205, 228) : Color.FromArgb(255, 212, 65);
+            lblGrip.Visible = !isCollapsed;
+            btnCollapse.Visible = true;
+            if (!locked) { this.BringToFront(); lblGrip.BringToFront(); }
+            this.Invalidate();
+        }
+
+        public void AddMessage(string tabGroup, string channelTag, Color channelColor, string sender, string original, string translated)
+        {
+            OverlayEntry entry = new OverlayEntry
+            {
+                TimeStr = DateTime.Now.ToString("HH:mm"),
+                TabGroup = tabGroup,
+                ChannelTag = channelTag,
+                ChannelColor = channelColor,
+                Sender = sender,
+                Original = original,
+                Translated = translated
+            };
+            entries.Add(entry);
+            bool trimmed = false;
+            while (entries.Count > MAX_ENTRIES) { entries.RemoveAt(0); trimmed = true; }
+
+            if (activeTab != "all" && activeTab != tabGroup)
+            {
+                if (unreadCounts.ContainsKey(tabGroup))
+                {
+                    unreadCounts[tabGroup] = unreadCounts[tabGroup] + 1;
+                    UpdateTabStyles();
+                }
+                return;
+            }
+            if (trimmed) Redraw();
+            else
+            {
+                AppendEntryToRtb(entry);
+                rtb.SelectionStart = rtb.TextLength;
+                rtb.ScrollToCaret();
+            }
+        }
+
+        public void ClearMessages()
+        {
+            entries.Clear();
+            unreadCounts["genel"] = 0; unreadCounts["parti"] = 0; unreadCounts["whisper"] = 0;
+            UpdateTabStyles();
+            Redraw();
+        }
+
+        private void AppendEntryToRtb(OverlayEntry e)
+        {
+            rtb.SelectionStart = rtb.TextLength;
+            rtb.SelectionColor = Color.FromArgb(120, 132, 154);
+            rtb.SelectionFont = fntTime;
+            rtb.AppendText(e.TimeStr + " ");
+
+            rtb.SelectionColor = e.ChannelColor;
+            rtb.SelectionFont = fntTag;
+            rtb.AppendText("[" + e.ChannelTag + "] ");
+
+            if (!string.IsNullOrEmpty(e.Sender))
+            {
+                rtb.SelectionColor = Color.FromArgb(248, 212, 102);
+                rtb.SelectionFont = fntSender;
+                rtb.AppendText(e.Sender + ": ");
+            }
+
+            rtb.SelectionColor = Color.FromArgb(240, 244, 252);
+            rtb.SelectionFont = fntText;
+            rtb.AppendText(e.Translated + Environment.NewLine);
+
+            if (showOriginalLine && !string.IsNullOrEmpty(e.Original))
+            {
+                rtb.SelectionColor = Color.FromArgb(135, 148, 170);
+                rtb.SelectionFont = fntOrig;
+                rtb.AppendText("      (" + e.Original + ")" + Environment.NewLine);
+            }
+        }
+
+        private void Redraw()
+        {
+            rtb.SuspendLayout();
+            rtb.Clear();
+            int shown = 0;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                OverlayEntry e = entries[i];
+                if (activeTab != "all" && e.TabGroup != activeTab) continue;
+                AppendEntryToRtb(e);
+                shown++;
+            }
+            if (shown == 0)
+            {
+                string emptyHint = activeTab == "parti"
+                    ? "Henuz Parti / Raid / Zindan / Guild mesaji yok."
+                    : (activeTab == "whisper" ? "Henuz Whisper (fisilti) mesaji yok." : "Henuz mesaj yok.");
+                rtb.SelectionColor = Color.FromArgb(130, 145, 170);
+                rtb.SelectionFont = fntOrig;
+                rtb.AppendText("  " + emptyHint + Environment.NewLine);
+            }
+            rtb.SelectionStart = rtb.TextLength;
+            rtb.ScrollToCaret();
+            rtb.ResumeLayout();
+        }
+    }
+
+    // =====================================================================
+    // ANA PENCERE: TR->EN (Alt+T / Ctrl+T) + EN->TR CANLI OVERLAY + Alt+R
+    // =====================================================================
+    public class TranslatorForm : Form
+    {
+        private const int WM_HOTKEY = 0x0312;
+        private const int HOTKEY_TR_TO_EN = 9001;
+        private const int HOTKEY_EN_TO_TR = 9002;
+        private const int HOTKEY_TOGGLE_LOCK = 9003;
+        private const int HOTKEY_TAB_1 = 9011;
+        private const int HOTKEY_TAB_2 = 9012;
+        private const int HOTKEY_TAB_3 = 9013;
+        private const int HOTKEY_TAB_4 = 9014;
+        private const int HOTKEY_REFRESH = 9015;
+
+        private const uint MOD_ALT = 0x0001;
+        private const uint MOD_CONTROL = 0x0002;
+        private const uint MOD_SHIFT = 0x0004;
+        private const uint MOD_NOREPEAT = 0x4000;
+
+        private const byte VK_CONTROL = 0x11;
+        private const byte VK_MENU = 0x12;
+        private const byte VK_SHIFT = 0x10;
+        private const byte VK_RETURN = 0x0D;
+        private const byte VK_A = 0x41;
+        private const byte VK_C = 0x43;
+        private const byte VK_V = 0x56;
+        private const byte VK_T = 0x54;
+        private const byte VK_R = 0x52;
+        private const byte VK_L = 0x4C;
+        private const byte VK_F9 = 0x78;
+
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        [DllImport("user32.dll")]
+        private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        private readonly Color colBg = Color.FromArgb(17, 20, 29);
+        private readonly Color colCard = Color.FromArgb(25, 30, 44);
+        private readonly Color colInput = Color.FromArgb(14, 17, 24);
+        private readonly Color colText = Color.FromArgb(230, 234, 242);
+        private readonly Color colMuted = Color.FromArgb(142, 153, 179);
+        private readonly Color colGold = Color.FromArgb(240, 180, 41);
+        private readonly Color colCyan = Color.FromArgb(0, 212, 255);
+        private readonly Color colGreen = Color.FromArgb(34, 197, 94);
+        private readonly Color colGreenBg = Color.FromArgb(19, 42, 30);
+        private readonly Color colRed = Color.FromArgb(239, 68, 68);
+        private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
+        private readonly Color colBtn = Color.FromArgb(38, 46, 66);
+
+        private const string APP_VERSION = "2.1.0";
+        private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
+
+        private readonly string cfgPath;
+
+        private Label lblBadge;
+        private CheckBox chkEnabled;
+        private CheckBox chkAutoEnter;
+        private ComboBox cmbHotkey;
+
+        private CheckBox chkLiveOverlay;
+        private CheckBox chkIncludeTrade;
+        private CheckBox chkShowOriginal;
+        private Button btnLockOverlay;
+        private TextBox txtLogPath;
+
+        private TextBox txtTestInput;
+        private TextBox txtTestOutput;
+        private RichTextBox rtbLog;
+        private NotifyIcon trayIcon;
+
+        private LiveOverlayForm overlay;
+        private bool overlayLocked = true;
+        private PixelBridgeWatcher pixelBridge;
+        private System.Windows.Forms.Timer chatLogTimer;
+        private System.Windows.Forms.Timer focusTimer;
+        private long lastLogPos = -1;
+        private string trackedLogPath = "";
+        private readonly HashSet<string> seenRawLines = new HashSet<string>();
+        private readonly Dictionary<string, string> trCache = new Dictionary<string, string>();
+        private readonly object cacheLock = new object();
+
+        private bool isTranslating = false;
+        private bool forceExit = false;
+
+        public TranslatorForm()
+        {
+            string cfgDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ForeverTranslateZ");
+            cfgPath = Path.Combine(cfgDir, "translator.cfg");
+
+            BuildUI();
+            InitTray();
+
+            overlay = new LiveOverlayForm();
+            LoadOverlayBounds();
+            overlay.OnBoundsSaved = SaveOverlayBounds;
+            overlay.OnRefreshClicked = ForceRefreshChatLog;
+            overlay.SetLocked(true);
+            overlay.AddMessage("genel", "Bilgi", Color.FromArgb(140, 220, 160), "Sistem", "", "Hazir — Alt+Y:Yenile | Alt+1..4:Sekme | Alt+L:Tasi");
+
+            DetectChatLogPath();
+            InitChatLogPosition();
+            ApplySelectedHotkey();
+            StartChatLogWatcher();
+            StartPixelBridge();
+            StartFocusWatcher();
+            UpdateOverlayVisibility();
+            CheckForUpdatesAsync(false);
+        }
+
+        private void CheckForUpdatesAsync(bool manual)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Encoding = Encoding.UTF8;
+                        wc.Headers.Add("User-Agent", "ForeverTranslate/" + APP_VERSION);
+                        string json = wc.DownloadString("https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest");
+                        Match mTag = Regex.Match(json, @"""tag_name""\s*:\s*""([^""]+)""");
+                        if (!mTag.Success) return;
+                        string latestTag = mTag.Groups[1].Value.Trim();
+                        string latestVer = latestTag.TrimStart('v', 'V');
+
+                        if (CompareSemVer(latestVer, APP_VERSION) <= 0)
+                        {
+                            if (manual)
+                                this.BeginInvoke((MethodInvoker)delegate { MessageBox.Show("Zaten en guncel surumdesiniz (v" + APP_VERSION + ").", "Forever Translate", MessageBoxButtons.OK, MessageBoxIcon.Information); });
+                            return;
+                        }
+
+                        Match mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.zip)""");
+                        Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.exe)""");
+                        string zipUrl = mZip.Success ? mZip.Groups[1].Value : null;
+                        string exeUrl = mExe.Success ? mExe.Groups[1].Value : null;
+
+                        this.BeginInvoke((MethodInvoker)delegate
+                        {
+                            DialogResult dr = MessageBox.Show(
+                                "Yeni surum bulundu: " + latestTag + " (Mevcut: v" + APP_VERSION + ")\n\nAddon ve uygulamayi simdi otomatik guncellemek ister misiniz?",
+                                "Forever Translate Guncelleme",
+                                MessageBoxButtons.YesNo,
+                                MessageBoxIcon.Information);
+                            if (dr == DialogResult.Yes)
+                                PerformAutoUpdateAsync(latestTag, zipUrl, exeUrl);
+                        });
+                    }
+                }
+                catch
+                {
+                    if (manual && this.IsHandleCreated)
+                        this.BeginInvoke((MethodInvoker)delegate { MessageBox.Show("Guncelleme sunucusuna ulasilamadi.", "Forever Translate", MessageBoxButtons.OK, MessageBoxIcon.Warning); });
+                }
+            });
+        }
+
+        private void PerformAutoUpdateAsync(string tag, string zipUrl, string exeUrl)
+        {
+            SafeLog("Guncelleme indiriliyor (" + tag + ")...", colGold);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string tmpDir = Path.Combine(Path.GetTempPath(), "ForeverTranslate_Update_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(tmpDir);
+
+                    // 1. Update Addon into WoW AddOns folder
+                    if (!string.IsNullOrEmpty(zipUrl))
+                    {
+                        string zipPath = Path.Combine(tmpDir, "addon.zip");
+                        using (WebClient wc = new WebClient())
+                        {
+                            wc.Headers.Add("User-Agent", "ForeverTranslate/" + APP_VERSION);
+                            wc.DownloadFile(zipUrl, zipPath);
+                        }
+                        string addonsDir = DetectAddOnsDir();
+                        if (!string.IsNullOrEmpty(addonsDir))
+                        {
+                            string targetAddon = Path.Combine(addonsDir, "ForeverTranslateZ");
+                            if (Directory.Exists(targetAddon)) Directory.Delete(targetAddon, true);
+                            ZipFile.ExtractToDirectory(zipPath, addonsDir);
+                            SafeLog("Addon guncellendi: " + targetAddon, colGreen);
+                        }
+                    }
+
+                    // 2. Self-update EXE via tiny swap script
+                    if (!string.IsNullOrEmpty(exeUrl))
+                    {
+                        string currentExe = Process.GetCurrentProcess().MainModule.FileName;
+                        string newExe = Path.Combine(tmpDir, "ForeverTranslate_new.exe");
+                        using (WebClient wc = new WebClient())
+                        {
+                            wc.Headers.Add("User-Agent", "ForeverTranslate/" + APP_VERSION);
+                            wc.DownloadFile(exeUrl, newExe);
+                        }
+                        string batPath = Path.Combine(tmpDir, "swap.bat");
+                        string bat = "@echo off\r\n"
+                            + "timeout /t 2 /nobreak >nul\r\n"
+                            + "copy /Y \"" + newExe + "\" \"" + currentExe + "\" >nul\r\n"
+                            + "start \"\" \"" + currentExe + "\"\r\n"
+                            + "rmdir /S /Q \"" + tmpDir + "\" >nul 2>&1\r\n";
+                        File.WriteAllText(batPath, bat, Encoding.Default);
+
+                        this.BeginInvoke((MethodInvoker)delegate
+                        {
+                            forceExit = true;
+                            Process.Start(new ProcessStartInfo { FileName = batPath, WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true });
+                            Application.Exit();
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SafeLog("Guncelleme hatasi: " + ex.Message, colRed);
+                }
+            });
+        }
+
+        private string DetectAddOnsDir()
+        {
+            string logPath = txtLogPath != null ? txtLogPath.Text.Trim() : "";
+            if (!string.IsNullOrEmpty(logPath))
+            {
+                string logsDir = Path.GetDirectoryName(logPath);
+                if (!string.IsNullOrEmpty(logsDir))
+                {
+                    string wowFlavorDir = Path.GetDirectoryName(logsDir);
+                    if (!string.IsNullOrEmpty(wowFlavorDir))
+                    {
+                        string addons = Path.Combine(wowFlavorDir, "Interface", "AddOns");
+                        if (Directory.Exists(addons)) return addons;
+                    }
+                }
+            }
+            string fallback = @"C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns";
+            return Directory.Exists(fallback) ? fallback : null;
+        }
+
+        private static int CompareSemVer(string a, string b)
+        {
+            string[] pa = (a ?? "0").Split('.');
+            string[] pb = (b ?? "0").Split('.');
+            int len = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < len; i++)
+            {
+                int va = (i < pa.Length && int.TryParse(pa[i], out va)) ? va : 0;
+                int vb = (i < pb.Length && int.TryParse(pb[i], out vb)) ? vb : 0;
+                if (va != vb) return va.CompareTo(vb);
+            }
+            return 0;
+        }
+
+        private void StartFocusWatcher()
+        {
+            focusTimer = new System.Windows.Forms.Timer { Interval = 200 };
+            focusTimer.Tick += delegate { UpdateOverlayVisibility(); };
+            focusTimer.Start();
+        }
+
+        private bool IsWowOrSelfForeground()
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero) return false;
+                uint pid;
+                GetWindowThreadProcessId(fg, out pid);
+                if (pid == 0) return false;
+                if (pid == (uint)Process.GetCurrentProcess().Id) return true;
+                using (Process p = Process.GetProcessById((int)pid))
+                {
+                    string n = p.ProcessName;
+                    return string.Equals(n, "Wow", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "WowClassic", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "WowB", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "WowT", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { return false; }
+        }
+
+        private void StartPixelBridge()
+        {
+            pixelBridge = new PixelBridgeWatcher(OnPixelBridgeMessage);
+            pixelBridge.Start();
+        }
+
+        private void OnPixelBridgeMessage(byte pktType, string payload)
+        {
+            if (pktType == 3)
+            {
+                string addonVer = payload.StartsWith("FTZ/") ? payload.Substring(4).Trim() : (payload.StartsWith("FT/") ? payload.Substring(3).Trim() : payload.Trim());
+                bool mismatch = !string.Equals(addonVer, APP_VERSION, StringComparison.OrdinalIgnoreCase);
+                SafeLog("WoW Addon canli kopruye baglandi (" + payload + ")", mismatch ? colGold : colGreen);
+                if (this.IsHandleCreated)
+                {
+                    this.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (overlay != null)
+                        {
+                            string infoMsg = mismatch
+                                ? "Surum uyusmazligi: Addon v" + addonVer + " / Uygulama v" + APP_VERSION + " (Guncelleyin!)"
+                                : "Canli kopru baglandi (v" + addonVer + ") — mesajlar anlik gelecek!";
+                            overlay.AddMessage("genel", "Bilgi", mismatch ? colGold : Color.FromArgb(140, 220, 160), "Sistem", "", infoMsg);
+                        }
+                    });
+                }
+                return;
+            }
+            if (pktType != 1 || string.IsNullOrWhiteSpace(payload)) return;
+
+            string[] parts = payload.Split(new char[] { '|' }, 3);
+            if (parts.Length != 3) return;
+            string ch = parts[0].ToUpperInvariant();
+            string sender = parts[1].Trim();
+            string message = parts[2].Trim();
+            if (string.IsNullOrWhiteSpace(message)) return;
+
+            string tabGroup = "genel";
+            string channelTag = ch;
+            Color channelColor = Color.FromArgb(235, 238, 245);
+
+            if (ch == "PARTY") { tabGroup = "parti"; channelTag = "Parti"; channelColor = Color.FromArgb(110, 175, 255); }
+            else if (ch == "INSTANCE") { tabGroup = "parti"; channelTag = "Zindan"; channelColor = Color.FromArgb(255, 165, 65); }
+            else if (ch == "RAID") { tabGroup = "parti"; channelTag = "Raid"; channelColor = Color.FromArgb(255, 130, 50); }
+            else if (ch == "GUILD") { tabGroup = "parti"; channelTag = "Guild"; channelColor = Color.FromArgb(75, 235, 110); }
+            else if (ch == "WHISPER") { tabGroup = "whisper"; channelTag = "Whisper"; channelColor = Color.FromArgb(230, 135, 255); }
+            else if (ch == "WHISPER_OUT") { tabGroup = "whisper"; channelTag = "Whisper->"; channelColor = Color.FromArgb(205, 160, 255); }
+            else if (ch == "YELL") { tabGroup = "genel"; channelTag = "Yell"; channelColor = Color.FromArgb(255, 95, 95); }
+            else if (ch == "SAY") { tabGroup = "genel"; channelTag = "Say"; channelColor = Color.FromArgb(235, 238, 245); }
+            else if (ch == "TRADE" || ch == "GENERAL" || ch == "LFG" || ch == "OTHER")
+            {
+                if (!chkIncludeTrade.Checked) return;
+                tabGroup = "genel";
+                channelTag = ch;
+                channelColor = Color.FromArgb(235, 195, 165);
+            }
+
+            string dedup = sender + "|" + message;
+            if (!seenRawLines.Add(dedup)) return;
+            if (seenRawLines.Count > 1000) seenRawLines.Clear();
+
+            string capGroup = tabGroup, capTag = channelTag, capSender = sender, capMsg = message;
+            Color capColor = channelColor;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string detectedLang;
+                string tr = TranslateText(capMsg, "auto", "tr", out detectedLang);
+                bool sameOrTr = string.IsNullOrWhiteSpace(tr)
+                    || string.Equals(detectedLang, "tr", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(tr.Trim(), capMsg.Trim(), StringComparison.OrdinalIgnoreCase);
+
+                string displayMsg = sameOrTr ? capMsg : tr.Trim();
+                string origForSub = sameOrTr ? "" : capMsg;
+
+                if (this.IsHandleCreated)
+                {
+                    this.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (overlay != null && chkLiveOverlay.Checked)
+                            overlay.AddMessage(capGroup, capTag, capColor, capSender, origForSub, displayMsg);
+                        Log("[" + capTag + "] " + capSender + ": " + displayMsg, Color.FromArgb(120, 210, 255));
+                    });
+                }
+            });
+        }
+
+        private void BuildUI()
+        {
+            this.Text = "ForeverTranslateZ v" + APP_VERSION;
+            this.Size = new Size(560, 620);
+            this.FormBorderStyle = FormBorderStyle.FixedSingle;
+            this.MaximizeBox = false;
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.BackColor = colBg;
+            this.ForeColor = colText;
+            this.Font = new Font("Segoe UI", 9F);
+            try { this.Icon = IconHelper.CreateFTIcon(64); } catch { }
+
+            Label lblTitle = new Label
+            {
+                Text = "ForeverTranslateZ",
+                Font = new Font("Segoe UI", 14F, FontStyle.Bold),
+                ForeColor = colCyan,
+                Location = new Point(16, 12),
+                AutoSize = true
+            };
+            this.Controls.Add(lblTitle);
+
+            lblBadge = new Label
+            {
+                Text = "● Aktif",
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = colGreen,
+                BackColor = colGreenBg,
+                Padding = new Padding(8, 4, 8, 4),
+                AutoSize = true,
+                Location = new Point(390, 16)
+            };
+            this.Controls.Add(lblBadge);
+
+            // Card 1: Giden & Gelen Kisayollar
+            Panel card1 = MakeCard(16, 52, 512, 108);
+            this.Controls.Add(card1);
+
+            chkEnabled = new CheckBox
+            {
+                Text = "Kisayol cevirisi aktif  (Alt+R: Gelen mesaji Turkceye cevir)",
+                Checked = true,
+                ForeColor = colText,
+                Location = new Point(12, 10),
+                AutoSize = true
+            };
+            chkEnabled.CheckedChanged += delegate { UpdateStatusBadge(); };
+            card1.Controls.Add(chkEnabled);
+
+            Label lblHk = new Label { Text = "TR -> EN Kisayol:", ForeColor = colMuted, Location = new Point(12, 42), AutoSize = true };
+            card1.Controls.Add(lblHk);
+
+            cmbHotkey = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Location = new Point(122, 38),
+                Width = 150,
+                BackColor = colInput,
+                ForeColor = colText
+            };
+            cmbHotkey.Items.AddRange(new object[] { "Alt + T", "Ctrl + T", "F9", "Ctrl + Shift + T" });
+            cmbHotkey.SelectedIndex = 0;
+            cmbHotkey.SelectedIndexChanged += delegate { ApplySelectedHotkey(); SaveOverlayBounds(); };
+            card1.Controls.Add(cmbHotkey);
+
+            chkAutoEnter = new CheckBox
+            {
+                Text = "Cevirdikten sonra otomatik Enter bas (kapali onerilir)",
+                Checked = false,
+                ForeColor = colMuted,
+                Location = new Point(12, 74),
+                AutoSize = true
+            };
+            card1.Controls.Add(chkAutoEnter);
+
+            // Card 2: Canli Turkce Sohbet Overlay
+            Panel card2 = MakeCard(16, 170, 512, 146);
+            this.Controls.Add(card2);
+
+            chkLiveOverlay = new CheckBox
+            {
+                Text = "Canli Turkce Sohbet Overlay (Alt+1..4 Sekme | Alt+Y Yenile)",
+                Checked = true,
+                ForeColor = colGold,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Location = new Point(12, 10),
+                AutoSize = true
+            };
+            chkLiveOverlay.CheckedChanged += delegate { UpdateOverlayVisibility(); };
+            card2.Controls.Add(chkLiveOverlay);
+
+            chkIncludeTrade = new CheckBox
+            {
+                Text = "Trade / General / LFG kanallarini da dahil et",
+                Checked = false,
+                ForeColor = colText,
+                Location = new Point(12, 36),
+                AutoSize = true
+            };
+            card2.Controls.Add(chkIncludeTrade);
+
+            chkShowOriginal = new CheckBox
+            {
+                Text = "Orijinal Ingilizce satiri da altinda goster",
+                Checked = false,
+                ForeColor = colText,
+                Location = new Point(12, 60),
+                AutoSize = true
+            };
+            chkShowOriginal.CheckedChanged += delegate { if (overlay != null) overlay.SetShowOriginal(chkShowOriginal.Checked); };
+            card2.Controls.Add(chkShowOriginal);
+
+            btnLockOverlay = new Button
+            {
+                Text = "Tasi / Boyutlandir (Alt+L)",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = colBtn,
+                ForeColor = colText,
+                Location = new Point(12, 88),
+                Size = new Size(190, 26),
+                Cursor = Cursors.Hand
+            };
+            btnLockOverlay.FlatAppearance.BorderSize = 0;
+            btnLockOverlay.Click += delegate { ToggleOverlayLock(); };
+            card2.Controls.Add(btnLockOverlay);
+
+            Button btnClearOv = new Button
+            {
+                Text = "Overlay Temizle",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = colBtn,
+                ForeColor = colText,
+                Location = new Point(210, 88),
+                Size = new Size(120, 26),
+                Cursor = Cursors.Hand
+            };
+            btnClearOv.FlatAppearance.BorderSize = 0;
+            btnClearOv.Click += delegate { if (overlay != null) overlay.ClearMessages(); };
+            card2.Controls.Add(btnClearOv);
+
+            Button btnTray = new Button
+            {
+                Text = "Tepsiye Kucult",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(20, 85, 115),
+                ForeColor = Color.White,
+                Location = new Point(340, 88),
+                Size = new Size(156, 26),
+                Cursor = Cursors.Hand
+            };
+            btnTray.FlatAppearance.BorderSize = 0;
+            btnTray.Click += delegate { MinimizeToTray(); };
+            card2.Controls.Add(btnTray);
+
+            txtLogPath = new TextBox
+            {
+                Location = new Point(12, 118),
+                Width = 484,
+                BackColor = colInput,
+                ForeColor = colMuted,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Consolas", 8F)
+            };
+            card2.Controls.Add(txtLogPath);
+
+            // Card 3: Hizli Test
+            Panel card3 = MakeCard(16, 326, 512, 92);
+            this.Controls.Add(card3);
+
+            Label lblTest = new Label { Text = "Hizli Test (TR -> EN):", ForeColor = colMuted, Location = new Point(12, 8), AutoSize = true };
+            card3.Controls.Add(lblTest);
+
+            txtTestInput = new TextBox
+            {
+                Location = new Point(12, 28),
+                Width = 392,
+                BackColor = colInput,
+                ForeColor = colText,
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = "Merhaba arkadaslar, 2 dakika bekler misiniz manam bitti"
+            };
+            card3.Controls.Add(txtTestInput);
+
+            Button btnTest = new Button
+            {
+                Text = "Cevir",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = colGold,
+                ForeColor = colBg,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Location = new Point(412, 27),
+                Size = new Size(84, 24),
+                Cursor = Cursors.Hand
+            };
+            btnTest.FlatAppearance.BorderSize = 0;
+            btnTest.Click += delegate { RunManualTest(); };
+            card3.Controls.Add(btnTest);
+
+            txtTestOutput = new TextBox
+            {
+                Location = new Point(12, 58),
+                Width = 484,
+                BackColor = colInput,
+                ForeColor = Color.FromArgb(94, 234, 212),
+                BorderStyle = BorderStyle.FixedSingle,
+                ReadOnly = true
+            };
+            card3.Controls.Add(txtTestOutput);
+
+            // Log Box
+            rtbLog = new RichTextBox
+            {
+                Location = new Point(16, 428),
+                Size = new Size(512, 140),
+                BackColor = colInput,
+                ForeColor = colText,
+                BorderStyle = BorderStyle.None,
+                ReadOnly = true,
+                Font = new Font("Consolas", 8.5F)
+            };
+            this.Controls.Add(rtbLog);
+        }
+
+        private Panel MakeCard(int x, int y, int w, int h)
+        {
+            return new Panel { Location = new Point(x, y), Size = new Size(w, h), BackColor = colCard };
+        }
+
+        private void DetectChatLogPath()
+        {
+            string[] candidates = new string[]
+            {
+                @"C:\Program Files (x86)\World of Warcraft\_forever_\Logs\WoWChatLog.txt",
+                @"C:\Program Files (x86)\World of Warcraft\_classic_era_\Logs\WoWChatLog.txt",
+                @"C:\Program Files (x86)\World of Warcraft\_classic_\Logs\WoWChatLog.txt",
+                @"C:\Program Files (x86)\World of Warcraft\_retail_\Logs\WoWChatLog.txt",
+            };
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c) || Directory.Exists(Path.GetDirectoryName(c)))
+                {
+                    txtLogPath.Text = c;
+                    return;
+                }
+            }
+            txtLogPath.Text = candidates[0];
+        }
+
+        private void LoadOverlayBounds()
+        {
+            try
+            {
+                if (!File.Exists(cfgPath)) return;
+                foreach (string line in File.ReadAllLines(cfgPath))
+                {
+                    string[] kv = line.Split(new char[] { '=' }, 2);
+                    if (kv.Length != 2) continue;
+                    int v;
+                    if (kv[0] == "x" && int.TryParse(kv[1], out v)) overlay.Left = v;
+                    else if (kv[0] == "y" && int.TryParse(kv[1], out v)) overlay.Top = v;
+                    else if (kv[0] == "w" && int.TryParse(kv[1], out v) && v >= 260) overlay.Width = v;
+                    else if (kv[0] == "h" && int.TryParse(kv[1], out v) && v >= 90) overlay.Height = v;
+                    else if (kv[0] == "hotkey" && int.TryParse(kv[1], out v) && v >= 0 && v < cmbHotkey.Items.Count)
+                        cmbHotkey.SelectedIndex = v;
+                }
+            }
+            catch { }
+        }
+
+        private void SaveOverlayBounds()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(cfgPath));
+                string[] lines = new string[]
+                {
+                    "x=" + overlay.Left,
+                    "y=" + overlay.Top,
+                    "w=" + overlay.Width,
+                    "h=" + overlay.Height,
+                    "hotkey=" + cmbHotkey.SelectedIndex
+                };
+                File.WriteAllLines(cfgPath, lines);
+            }
+            catch { }
+        }
+
+        private void UpdateOverlayVisibility()
+        {
+            if (overlay == null) return;
+            bool shouldShow = chkLiveOverlay.Checked && (!overlayLocked || IsWowOrSelfForeground());
+            if (shouldShow)
+            {
+                if (!overlay.Visible)
+                {
+                    overlay.Show();
+                    overlay.SetLocked(overlayLocked);
+                }
+            }
+            else
+            {
+                if (overlay.Visible) overlay.Hide();
+            }
+        }
+
+        private void InitChatLogPosition()
+        {
+            string path = txtLogPath.Text.Trim();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    lastLogPos = fs.Length;
+                    trackedLogPath = path;
+                }
+                Log("WoWChatLog izleniyor: " + path, colMuted);
+            }
+            catch { }
+        }
+
+        private void StartChatLogWatcher()
+        {
+            chatLogTimer = new System.Windows.Forms.Timer { Interval = 450 };
+            chatLogTimer.Tick += delegate { PollChatLog(); };
+            chatLogTimer.Start();
+        }
+
+        private void PollChatLog()
+        {
+            if (!chkLiveOverlay.Checked) return;
+            string path = txtLogPath.Text.Trim();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long len = fs.Length;
+                    if (trackedLogPath != path || lastLogPos < 0 || len < lastLogPos)
+                    {
+                        lastLogPos = len;
+                        trackedLogPath = path;
+                        return;
+                    }
+                    if (len == lastLogPos) return;
+
+                    fs.Seek(lastLogPos, SeekOrigin.Begin);
+                    using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        string ln;
+                        while ((ln = sr.ReadLine()) != null)
+                        {
+                            ln = ln.Replace("\0", "").Trim();
+                            if (!string.IsNullOrEmpty(ln) && seenRawLines.Add(ln))
+                                ProcessChatLogLine(ln);
+                        }
+                    }
+                    lastLogPos = fs.Position;
+                    if (seenRawLines.Count > 1000) seenRawLines.Clear();
+                }
+            }
+            catch { }
+        }
+
+        private void ForceRefreshChatLog()
+        {
+            string path = txtLogPath.Text.Trim();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            try
+            {
+                List<string> tailLines = new List<string>();
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long len = fs.Length;
+                    long startPos = Math.Max(0, len - 8192);
+                    fs.Seek(startPos, SeekOrigin.Begin);
+                    using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        if (startPos > 0) sr.ReadLine();
+                        string ln;
+                        while ((ln = sr.ReadLine()) != null)
+                        {
+                            ln = ln.Replace("\0", "").Trim();
+                            if (!string.IsNullOrEmpty(ln)) tailLines.Add(ln);
+                        }
+                    }
+                    lastLogPos = len;
+                    trackedLogPath = path;
+                }
+                int added = 0;
+                int startIdx = Math.Max(0, tailLines.Count - 20);
+                for (int i = startIdx; i < tailLines.Count; i++)
+                {
+                    if (seenRawLines.Add(tailLines[i]))
+                    {
+                        ProcessChatLogLine(tailLines[i]);
+                        added++;
+                    }
+                }
+                Log("Yenile: " + (added > 0 ? (added + " yeni satir.") : "Yeni mesaj yok."), colMuted);
+            }
+            catch { }
+        }
+
+        private static string CleanWowLinks(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = Regex.Replace(s, @"\|c[0-9a-fA-F]{8}\|H[^|]+\|h(.*?)\|h\|r", "$1");
+            s = Regex.Replace(s, @"\|H[^|]+\|h(.*?)\|h", "$1");
+            s = Regex.Replace(s, @"\|c[0-9a-fA-F]{8}", "");
+            s = s.Replace("|r", "");
+            return s.Trim();
+        }
+
+        private static string StripRealm(string name)
+        {
+            int idx = name.IndexOf('-');
+            return idx > 0 ? name.Substring(0, idx) : name;
+        }
+
+        private void ProcessChatLogLine(string rawLine)
+        {
+            if (string.IsNullOrWhiteSpace(rawLine)) return;
+            Match mTime = Regex.Match(rawLine, @"^\d+/\d+\s+\d+:\d+:\d+\.\d+\s+(.+)$");
+            string body = mTime.Success ? mTime.Groups[1].Value.Trim() : rawLine.Trim();
+            body = CleanWowLinks(body);
+            if (string.IsNullOrEmpty(body)) return;
+
+            string tabGroup = "genel";
+            string channelTag = null;
+            Color channelColor = Color.White;
+            string sender = "";
+            string message = null;
+
+            Match mBracket = Regex.Match(body, @"^\[([^\]]+)\]\s+([^:]+):\s+(.+)$");
+            if (mBracket.Success)
+            {
+                string ch = mBracket.Groups[1].Value.Trim();
+                sender = StripRealm(mBracket.Groups[2].Value.Trim());
+                message = mBracket.Groups[3].Value.Trim();
+                string chLow = ch.ToLowerInvariant();
+                if (chLow.Contains("party")) { tabGroup = "parti"; channelTag = "Parti"; channelColor = Color.FromArgb(110, 175, 255); }
+                else if (chLow.Contains("instance")) { tabGroup = "parti"; channelTag = "Zindan"; channelColor = Color.FromArgb(255, 165, 65); }
+                else if (chLow.Contains("raid")) { tabGroup = "parti"; channelTag = "Raid"; channelColor = Color.FromArgb(255, 130, 50); }
+                else if (chLow.Contains("guild") || chLow.Contains("officer")) { tabGroup = "parti"; channelTag = "Guild"; channelColor = Color.FromArgb(75, 235, 110); }
+                else if (chkIncludeTrade.Checked)
+                {
+                    tabGroup = "genel";
+                    channelTag = ch.Length > 10 ? ch.Substring(0, 10) : ch;
+                    channelColor = Color.FromArgb(235, 195, 165);
+                }
+                else return;
+            }
+            else
+            {
+                Match mVerb = Regex.Match(body, @"^(.+?)\s+(whispers|says|yells):\s+(.+)$", RegexOptions.IgnoreCase);
+                if (mVerb.Success)
+                {
+                    sender = StripRealm(mVerb.Groups[1].Value.Trim());
+                    if (sender.StartsWith("To ", StringComparison.OrdinalIgnoreCase)) return;
+                    string verb = mVerb.Groups[2].Value.ToLowerInvariant();
+                    message = mVerb.Groups[3].Value.Trim();
+                    if (verb == "whispers") { tabGroup = "whisper"; channelTag = "Whisper"; channelColor = Color.FromArgb(230, 135, 255); }
+                    else if (verb == "yells") { tabGroup = "genel"; channelTag = "Yell"; channelColor = Color.FromArgb(255, 95, 95); }
+                    else { tabGroup = "genel"; channelTag = "Say"; channelColor = Color.FromArgb(235, 238, 245); }
+                }
+                else return;
+            }
+
+            string cleanMsg = message.Trim();
+            if (string.IsNullOrWhiteSpace(cleanMsg)) return;
+
+            string capGroup = tabGroup, capTag = channelTag, capSender = sender, capMsg = cleanMsg;
+            Color capColor = channelColor;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string detectedLang;
+                string tr = TranslateText(capMsg, "auto", "tr", out detectedLang);
+                bool sameOrTr = string.IsNullOrWhiteSpace(tr)
+                    || string.Equals(detectedLang, "tr", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(tr.Trim(), capMsg.Trim(), StringComparison.OrdinalIgnoreCase);
+
+                string displayMsg = sameOrTr ? capMsg : tr.Trim();
+                string origForSub = sameOrTr ? "" : capMsg;
+
+                if (this.IsHandleCreated)
+                {
+                    this.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (overlay != null && chkLiveOverlay.Checked)
+                            overlay.AddMessage(capGroup, capTag, capColor, capSender, origForSub, displayMsg);
+                        Log("[" + capTag + "] " + capSender + ": " + displayMsg, Color.FromArgb(120, 210, 255));
+                    });
+                }
+            });
+        }
+
+        private void ToggleOverlayLock()
+        {
+            overlayLocked = !overlayLocked;
+            overlay.SetLocked(overlayLocked);
+            if (overlayLocked) SaveOverlayBounds();
+            btnLockOverlay.Text = overlayLocked ? "Tasi / Boyutlandir (Alt+L)" : "Konum & Boyutu Kilitle (Alt+L)";
+            btnLockOverlay.BackColor = overlayLocked ? colBtn : colGold;
+            btnLockOverlay.ForeColor = overlayLocked ? colText : colBg;
+        }
+
+        private void OnCloseCleanupHotkeys()
+        {
+            int[] ids = { HOTKEY_TR_TO_EN, HOTKEY_EN_TO_TR, HOTKEY_TOGGLE_LOCK, HOTKEY_TAB_1, HOTKEY_TAB_2, HOTKEY_TAB_3, HOTKEY_TAB_4, HOTKEY_REFRESH };
+            foreach (int id in ids) try { UnregisterHotKey(this.Handle, id); } catch { }
+        }
+
+        private void InitTray()
+        {
+            ContextMenu menu = new ContextMenu();
+            menu.MenuItems.Add("Pencereyi Ac", delegate { RestoreFromTray(); });
+            menu.MenuItems.Add("Guncellemeleri Kontrol Et", delegate { CheckForUpdatesAsync(true); });
+            menu.MenuItems.Add("Tasi / Boyutlandir (Alt+L)", delegate { ToggleOverlayLock(); });
+            menu.MenuItems.Add("Cikis", delegate
+            {
+                forceExit = true;
+                trayIcon.Visible = false;
+                Application.Exit();
+            });
+
+            trayIcon = new NotifyIcon
+            {
+                Icon = IconHelper.CreateFTIcon(64),
+                Text = "Forever Translate (TR <-> EN)",
+                Visible = true,
+                ContextMenu = menu
+            };
+            trayIcon.DoubleClick += delegate { RestoreFromTray(); };
+        }
+
+        private void MinimizeToTray()
+        {
+            this.Hide();
+            trayIcon.ShowBalloonTip(1400, "Forever Translate",
+                "Sag altta calisiyor. " + cmbHotkey.Text + " (TR->EN), Alt+R (EN->TR), Alt+L (Tasi).",
+                ToolTipIcon.Info);
+        }
+
+        private void RestoreFromTray()
+        {
+            this.Show();
+            this.WindowState = FormWindowState.Normal;
+            this.Activate();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!forceExit && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                MinimizeToTray();
+                return;
+            }
+            SaveOverlayBounds();
+            OnCloseCleanupHotkeys();
+            if (pixelBridge != null) pixelBridge.Stop();
+            if (focusTimer != null) focusTimer.Stop();
+            if (chatLogTimer != null) chatLogTimer.Stop();
+            if (overlay != null) overlay.Close();
+            if (trayIcon != null) trayIcon.Visible = false;
+            base.OnFormClosing(e);
+        }
+
+        private void ApplySelectedHotkey()
+        {
+            OnCloseCleanupHotkeys();
+
+            uint mod = MOD_ALT | MOD_NOREPEAT;
+            uint vk = VK_T;
+            int idx = cmbHotkey.SelectedIndex;
+            if (idx == 1) { mod = MOD_CONTROL | MOD_NOREPEAT; vk = VK_T; }
+            else if (idx == 2) { mod = MOD_NOREPEAT; vk = VK_F9; }
+            else if (idx == 3) { mod = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT; vk = VK_T; }
+
+            RegisterHotKey(this.Handle, HOTKEY_TR_TO_EN, mod, vk);
+            RegisterHotKey(this.Handle, HOTKEY_EN_TO_TR, MOD_ALT | MOD_NOREPEAT, VK_R);
+            RegisterHotKey(this.Handle, HOTKEY_TOGGLE_LOCK, MOD_ALT | MOD_NOREPEAT, VK_L);
+            RegisterHotKey(this.Handle, HOTKEY_TAB_1, MOD_ALT | MOD_NOREPEAT, 0x31);
+            RegisterHotKey(this.Handle, HOTKEY_TAB_2, MOD_ALT | MOD_NOREPEAT, 0x32);
+            RegisterHotKey(this.Handle, HOTKEY_TAB_3, MOD_ALT | MOD_NOREPEAT, 0x33);
+            RegisterHotKey(this.Handle, HOTKEY_TAB_4, MOD_ALT | MOD_NOREPEAT, 0x34);
+            RegisterHotKey(this.Handle, HOTKEY_REFRESH, MOD_ALT | MOD_NOREPEAT, 0x59);
+            UpdateStatusBadge();
+        }
+
+        private void UpdateStatusBadge()
+        {
+            if (chkEnabled.Checked)
+            {
+                lblBadge.Text = "● Aktif (" + cmbHotkey.Text + ")";
+                lblBadge.ForeColor = colGreen;
+                lblBadge.BackColor = colGreenBg;
+            }
+            else
+            {
+                lblBadge.Text = "○ Duraklatildi";
+                lblBadge.ForeColor = colRed;
+                lblBadge.BackColor = colRedBg;
+            }
+            lblBadge.Location = new Point(this.ClientSize.Width - lblBadge.Width - 18, 16);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY)
+            {
+                int id = m.WParam.ToInt32();
+                if (id == HOTKEY_TR_TO_EN && chkEnabled.Checked && !isTranslating) TriggerLiveTranslate(false);
+                else if (id == HOTKEY_EN_TO_TR && chkEnabled.Checked && !isTranslating) TriggerLiveTranslate(true);
+                else if (id == HOTKEY_TOGGLE_LOCK) ToggleOverlayLock();
+                else if (id == HOTKEY_TAB_1 && overlay != null) overlay.SelectTab("all");
+                else if (id == HOTKEY_TAB_2 && overlay != null) overlay.SelectTab("genel");
+                else if (id == HOTKEY_TAB_3 && overlay != null) overlay.SelectTab("parti");
+                else if (id == HOTKEY_TAB_4 && overlay != null) overlay.SelectTab("whisper");
+                else if (id == HOTKEY_REFRESH) ForceRefreshChatLog();
+            }
+            base.WndProc(ref m);
+        }
+
+        private void PressKey(byte vk, bool keyUp)
+        {
+            byte scan = (byte)MapVirtualKey(vk, 0);
+            keybd_event(vk, scan, keyUp ? KEYEVENTF_KEYUP : 0, UIntPtr.Zero);
+        }
+
+        private void WaitForModifiersReleased()
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (!altDown && !ctrlDown && !shiftDown) break;
+                Thread.Sleep(25);
+            }
+            PressKey(VK_MENU, true);
+            PressKey(VK_SHIFT, true);
+            PressKey(VK_CONTROL, true);
+            Thread.Sleep(40);
+        }
+
+        private void SendCtrlKey(byte vk)
+        {
+            PressKey(VK_CONTROL, false);
+            Thread.Sleep(35);
+            PressKey(vk, false);
+            Thread.Sleep(45);
+            PressKey(vk, true);
+            Thread.Sleep(35);
+            PressKey(VK_CONTROL, true);
+            Thread.Sleep(30);
+        }
+
+        private void SendEnterKey()
+        {
+            PressKey(VK_RETURN, false);
+            Thread.Sleep(35);
+            PressKey(VK_RETURN, true);
+        }
+
+        private string GetClipboardTextSafe()
+        {
+            string res = null;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                bool ok = false;
+                this.Invoke((MethodInvoker)delegate
+                {
+                    try { if (Clipboard.ContainsText()) res = Clipboard.GetText(); ok = true; }
+                    catch { }
+                });
+                if (ok) return res;
+                Thread.Sleep(30);
+            }
+            return res;
+        }
+
+        private bool SetClipboardTextSafe(string text)
+        {
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                bool ok = false;
+                this.Invoke((MethodInvoker)delegate
+                {
+                    try
+                    {
+                        if (text == null) Clipboard.Clear();
+                        else Clipboard.SetText(text, TextDataFormat.UnicodeText);
+                        ok = true;
+                    }
+                    catch { }
+                });
+                if (ok) return true;
+                Thread.Sleep(35);
+            }
+            return false;
+        }
+
+        private void TriggerLiveTranslate(bool toTurkish)
+        {
+            isTranslating = true;
+            bool autoEnter = (!toTurkish) && chkAutoEnter.Checked;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    WaitForModifiersReleased();
+                    string marker = "__FTR_EMPTY_" + Guid.NewGuid().ToString("N") + "__";
+                    SetClipboardTextSafe(marker);
+                    Thread.Sleep(40);
+
+                    SendCtrlKey(VK_A);
+                    Thread.Sleep(60);
+                    SendCtrlKey(VK_C);
+
+                    string copied = null;
+                    for (int w = 0; w < 25; w++)
+                    {
+                        Thread.Sleep(20);
+                        string cur = GetClipboardTextSafe();
+                        if (!string.IsNullOrEmpty(cur) && cur != marker) { copied = cur; break; }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(copied)) return;
+                    if (!toTurkish && copied.TrimStart().StartsWith("/")) return;
+
+                    string lang;
+                    string translated = toTurkish
+                        ? TranslateText(copied, "auto", "tr", out lang)
+                        : TranslateText(copied, "tr", "en", out lang);
+                    if (string.IsNullOrWhiteSpace(translated)) return;
+
+                    if (!SetClipboardTextSafe(translated)) return;
+                    Thread.Sleep(60);
+                    SendCtrlKey(VK_A);
+                    Thread.Sleep(50);
+                    SendCtrlKey(VK_V);
+
+                    if (autoEnter)
+                    {
+                        Thread.Sleep(80);
+                        SendEnterKey();
+                    }
+                    SafeLog((toTurkish ? "EN->TR: " : "TR->EN: ") + translated, toTurkish ? Color.FromArgb(120, 210, 255) : colGreen);
+                }
+                catch (Exception ex) { SafeLog("Hata: " + ex.Message, colRed); }
+                finally { isTranslating = false; }
+            });
+        }
+
+        private void RunManualTest()
+        {
+            string src = txtTestInput.Text.Trim();
+            if (string.IsNullOrEmpty(src)) return;
+            txtTestOutput.Text = "Ceviriliyor...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string lang;
+                string en = TranslateText(src, "tr", "en", out lang);
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    txtTestOutput.Text = string.IsNullOrEmpty(en) ? "Hata: Ceviri alinamadi." : en;
+                });
+            });
+        }
+
+        private static string PreprocessJargon(string text, string sl, string tl)
+        {
+            if (sl == "tr" && tl == "en")
+            {
+                text = Regex.Replace(text, @"\bmanam\s+bitti\b", "out of mana", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bmana\s+bitti\b", "out of mana", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\b(şifacı|sifaci)\b", "healer", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\b(hasarcı|hasarci)\b", "DPS", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\blonca\b", "guild", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bzindan\b", "dungeon", RegexOptions.IgnoreCase);
+            }
+            return text;
+        }
+
+        private string TranslateText(string text, string sl, string tl, out string detectedLang)
+        {
+            detectedLang = "";
+            string key = sl + "|" + tl + "|" + text;
+            lock (cacheLock)
+            {
+                string cached;
+                if (trCache.TryGetValue(key, out cached)) return cached;
+            }
+
+            string query = PreprocessJargon(text, sl, tl);
+            string result = null;
+
+            // 1. Primary: Google Translate
+            try
+            {
+                string url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl="
+                    + sl + "&tl=" + tl + "&dt=t&q=" + Uri.EscapeDataString(query);
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Encoding = Encoding.UTF8;
+                    wc.Headers.Add("User-Agent", "Mozilla/5.0");
+                    string json = wc.DownloadString(url);
+                    Match mLang = Regex.Match(json, @"\],null,""([a-zA-Z\-]+)""");
+                    if (mLang.Success) detectedLang = mLang.Groups[1].Value;
+                    result = ParseGoogleTranslateJson(json);
+                }
+            }
+            catch { }
+
+            // 2. Fallback: MyMemory (free 50k/day tier) if Google rate-limits (429)
+            if (string.IsNullOrWhiteSpace(result))
+            {
+                try
+                {
+                    string msl = (sl == "auto") ? "en" : sl;
+                    string url = "https://api.mymemory.translated.net/get?q=" + Uri.EscapeDataString(query)
+                        + "&langpair=" + msl + "|" + tl + "&de=forevertranslate@example.com";
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Encoding = Encoding.UTF8;
+                        string json = wc.DownloadString(url);
+                        Match m = Regex.Match(json, @"""translatedText""\s*:\s*""((?:\\.|[^""\\])*)""");
+                        if (m.Success)
+                        {
+                            int idx = 0;
+                            string parsed = ReadJsonString(m.Groups[1].Value + "\"", ref idx);
+                            if (!string.IsNullOrWhiteSpace(parsed) && parsed.IndexOf("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) < 0)
+                                result = parsed.Trim();
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrWhiteSpace(result))
+            {
+                lock (cacheLock)
+                {
+                    if (trCache.Count > 500) trCache.Clear();
+                    trCache[key] = result;
+                }
+            }
+            return result;
+        }
+
+        private string ParseGoogleTranslateJson(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            int i = 0, n = json.Length;
+            while (i < n && json[i] != '[') i++;
+            if (i >= n) return null;
+            i++;
+            while (i < n && char.IsWhiteSpace(json[i])) i++;
+            if (i >= n || json[i] != '[') return null;
+            i++;
+
+            StringBuilder sb = new StringBuilder();
+            while (i < n)
+            {
+                while (i < n && (char.IsWhiteSpace(json[i]) || json[i] == ',')) i++;
+                if (i >= n || json[i] == ']') break;
+                if (json[i] == '[')
+                {
+                    i++;
+                    while (i < n && char.IsWhiteSpace(json[i])) i++;
+                    if (i < n && json[i] == '"')
+                    {
+                        i++;
+                        string part = ReadJsonString(json, ref i);
+                        if (part != null) sb.Append(part);
+                    }
+                    int depth = 1;
+                    bool inStr = false;
+                    while (i < n && depth > 0)
+                    {
+                        char c = json[i++];
+                        if (inStr)
+                        {
+                            if (c == '\\' && i < n) i++;
+                            else if (c == '"') inStr = false;
+                        }
+                        else
+                        {
+                            if (c == '"') inStr = true;
+                            else if (c == '[') depth++;
+                            else if (c == ']') depth--;
+                        }
+                    }
+                }
+                else break;
+            }
+            return sb.ToString().Trim();
+        }
+
+        private string ReadJsonString(string s, ref int i)
+        {
+            StringBuilder sb = new StringBuilder();
+            int n = s.Length;
+            while (i < n)
+            {
+                char c = s[i++];
+                if (c == '"') return sb.ToString();
+                if (c == '\\' && i < n)
+                {
+                    char esc = s[i++];
+                    if (esc == '"') sb.Append('"');
+                    else if (esc == '\\') sb.Append('\\');
+                    else if (esc == '/') sb.Append('/');
+                    else if (esc == 'n' || esc == 't') sb.Append(' ');
+                    else if (esc == 'u' && i + 4 <= n)
+                    {
+                        int code;
+                        if (int.TryParse(s.Substring(i, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                            sb.Append((char)code);
+                        i += 4;
+                    }
+                }
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private void SafeLog(string msg, Color color)
+        {
+            if (this.IsHandleCreated)
+                this.BeginInvoke((MethodInvoker)delegate { Log(msg, color); });
+        }
+
+        private void Log(string msg, Color color)
+        {
+            rtbLog.SelectionStart = rtbLog.TextLength;
+            rtbLog.SelectionColor = colMuted;
+            rtbLog.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] ");
+            rtbLog.SelectionColor = color;
+            rtbLog.AppendText(msg + Environment.NewLine);
+            rtbLog.ScrollToCaret();
+        }
+    }
+
+    // =====================================================================
+    // GERCEK ZAMANLI PIKSEL KOPRU OKUYUCU (Protokol v2 — <100ms gecikme)
+    // =====================================================================
+    public class PixelBridgeWatcher
+    {
+        private const int COLS = 64;
+        private const int ROWS = 8;
+        private const int CELL_PX = 3;
+        private const int WIDTH = COLS * CELL_PX;
+        private const int HEIGHT = ROWS * CELL_PX;
+        private const int HEADER_SIZE = 11;
+        private const int MAX_PAYLOAD = (COLS * ROWS) / 2 - HEADER_SIZE;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+        [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        private readonly Action<byte, string> onMessage;
+        private volatile bool running;
+        private Thread worker;
+        private int lastSeq = -1;
+        private readonly Dictionary<int, PendingMsg> pending = new Dictionary<int, PendingMsg>();
+
+        private class PendingMsg
+        {
+            public int Total;
+            public byte[][] Parts;
+            public int Received;
+            public DateTime CreatedUtc;
+        }
+
+        public PixelBridgeWatcher(Action<byte, string> onMessage) { this.onMessage = onMessage; }
+
+        public void Start()
+        {
+            if (running) return;
+            running = true;
+            worker = new Thread(Loop) { IsBackground = true, Name = "PixelBridgeWatcher" };
+            worker.Start();
+        }
+
+        public void Stop() { running = false; }
+
+        private static Rectangle FindWowClientRect()
+        {
+            string[] names = { "Wow", "WowClassic", "WowB", "WowT" };
+            foreach (string n in names)
+            {
+                Process[] procs;
+                try { procs = Process.GetProcessesByName(n); } catch { continue; }
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        IntPtr h = p.MainWindowHandle;
+                        if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) continue;
+                        RECT r;
+                        if (!GetClientRect(h, out r)) continue;
+                        int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+                        if (w < WIDTH || ht < HEIGHT) continue;
+                        POINT pt = new POINT { X = 0, Y = 0 };
+                        if (!ClientToScreen(h, ref pt)) continue;
+                        return new Rectangle(pt.X, pt.Y, w, ht);
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            return Rectangle.Empty;
+        }
+
+        private void Loop()
+        {
+            using (Bitmap bmp = new Bitmap(WIDTH, HEIGHT, PixelFormat.Format32bppArgb))
+            using (Graphics gfx = Graphics.FromImage(bmp))
+            {
+                Rectangle bounds = Rectangle.Empty;
+                DateTime lastLookup = DateTime.MinValue;
+
+                while (running)
+                {
+                    try
+                    {
+                        DateTime now = DateTime.UtcNow;
+                        if (bounds.IsEmpty || (now - lastLookup).TotalMilliseconds >= 1000)
+                        {
+                            bounds = FindWowClientRect();
+                            lastLookup = now;
+                        }
+                        if (!bounds.IsEmpty)
+                        {
+                            gfx.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bmp.Size, CopyPixelOperation.SourceCopy);
+                            DecodeBitmap(bmp);
+                            Thread.Sleep(35);
+                        }
+                        else
+                        {
+                            Thread.Sleep(400);
+                        }
+                    }
+                    catch { Thread.Sleep(250); }
+                }
+            }
+        }
+
+        private static byte Quantize(byte v)
+        {
+            int lvl = (v + 42) / 85;
+            if (lvl < 0) return 0;
+            if (lvl > 3) return 3;
+            return (byte)lvl;
+        }
+
+        private unsafe void DecodeBitmap(Bitmap bmp)
+        {
+            BitmapData data = bmp.LockBits(new Rectangle(0, 0, WIDTH, HEIGHT), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                byte* scan0 = (byte*)data.Scan0;
+                int stride = data.Stride;
+
+                Func<int, int> readByte = delegate(int byteIdx)
+                {
+                    int c0 = byteIdx * 2;
+                    int r0 = c0 / COLS, col0 = c0 % COLS;
+                    byte* p0 = scan0 + ((r0 * CELL_PX + 1) * stride) + ((col0 * CELL_PX + 1) * 4);
+                    if (p0[0] < 128) return -1; // even cell expects high Blue
+                    int hi = (Quantize(p0[2]) << 2) | Quantize(p0[1]);
+
+                    int c1 = c0 + 1;
+                    int r1 = c1 / COLS, col1 = c1 % COLS;
+                    byte* p1 = scan0 + ((r1 * CELL_PX + 1) * stride) + ((col1 * CELL_PX + 1) * 4);
+                    if (p1[0] >= 128) return -1; // odd cell expects low Blue
+                    int lo = (Quantize(p1[2]) << 2) | Quantize(p1[1]);
+
+                    return (hi << 4) | lo;
+                };
+
+                if (readByte(0) != 0xA5 || readByte(1) != 0x5A) return;
+                byte[] hdr = new byte[HEADER_SIZE];
+                hdr[0] = 0xA5; hdr[1] = 0x5A;
+                for (int i = 2; i < HEADER_SIZE; i++)
+                {
+                    int b = readByte(i);
+                    if (b < 0) return;
+                    hdr[i] = (byte)b;
+                }
+
+                if (hdr[2] != 2) return;
+                byte seq = hdr[3], pktType = hdr[4], msgId = hdr[5], part = hdr[6], total = hdr[7], len = hdr[8];
+                if (seq == lastSeq || total == 0 || part >= total || len > MAX_PAYLOAD) return;
+
+                byte[] payload = new byte[len];
+                for (int i = 0; i < len; i++)
+                {
+                    int b = readByte(HEADER_SIZE + i);
+                    if (b < 0) return;
+                    payload[i] = (byte)b;
+                }
+
+                int sum1 = 0, sum2 = 0;
+                for (int i = 2; i <= 8; i++) { sum1 = (sum1 + hdr[i]) % 255; sum2 = (sum2 + sum1) % 255; }
+                for (int i = 0; i < len; i++) { sum1 = (sum1 + payload[i]) % 255; sum2 = (sum2 + sum1) % 255; }
+                if (sum1 != hdr[9] || sum2 != hdr[10]) return;
+
+                lastSeq = seq;
+                FeedPacket(pktType, msgId, part, total, payload);
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+        }
+
+        private void FeedPacket(byte pktType, byte msgId, byte part, byte total, byte[] payload)
+        {
+            if (total == 1)
+            {
+                string txt = Encoding.UTF8.GetString(payload);
+                if (onMessage != null) onMessage(pktType, txt);
+                return;
+            }
+            int key = (pktType << 8) | msgId;
+            PendingMsg pm;
+            if (!pending.TryGetValue(key, out pm) || pm.Total != total || (DateTime.UtcNow - pm.CreatedUtc).TotalSeconds > 6)
+            {
+                pm = new PendingMsg { Total = total, Parts = new byte[total][], Received = 0, CreatedUtc = DateTime.UtcNow };
+                pending[key] = pm;
+            }
+            if (pm.Parts[part] == null)
+            {
+                pm.Parts[part] = payload;
+                pm.Received++;
+            }
+            if (pm.Received < pm.Total) return;
+            pending.Remove(key);
+            using (MemoryStream ms = new MemoryStream())
+            {
+                for (int i = 0; i < pm.Total; i++)
+                    if (pm.Parts[i] != null) ms.Write(pm.Parts[i], 0, pm.Parts[i].Length);
+                string txt = Encoding.UTF8.GetString(ms.ToArray());
+                if (onMessage != null) onMessage(pktType, txt);
+            }
+        }
+    }
+}

@@ -1,0 +1,15 @@
+## Interface: 16001, 11508, 11509, 20506, 38000, 50504, 120105, 120107
+## Title: |cff00d4ffForever|rTranslateZ
+## Notes: Real-time EN<->TR chat bridge + clickable [TR] link for ForeverTranslateZ.exe.
+## Notes-trTR: ForeverTranslateZ.exe icin gercek zamanli canli sohbet koprusu ve tiklanabilir [TR] linki.
+## Author: FRKN74
+## Version: 2.1.0
+## SavedVariables: ForeverTranslateZDB
+## Category-enUS: Chat & Communication
+## X-Category: Chat & Communication
+## X-License: MIT
+## X-Website: https://github.com/FRKN74/ForeverTranslateZ
+
+Core.lua
+Bridge.lua
+ChatTranslateLink.lua

@@ -1,0 +1,15 @@
+package-as: ForeverTranslateZ
+
+ignore:
+  - .git
+  - .github
+  - tools
+  - README.md
+  - CHANGELOG.md
+  - LICENSE
+  - .gitignore
+  - .pkgmeta
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown

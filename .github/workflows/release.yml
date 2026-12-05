@@ -1,0 +1,35 @@
+name: Release ForeverTranslateZ
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile ForeverTranslateZ.exe and ForeverHub_Updater.exe
+        shell: pwsh
+        run: .\tools\build.ps1
+
+      - name: Package WowUp-compatible Addon ZIP and EXEs
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          Compress-Archive -Path "ForeverTranslateZ" -DestinationPath "ForeverTranslateZ-$tag.zip" -Force
+          Copy-Item "ForeverTranslateZ.exe" "ForeverTranslateZ-$tag.exe"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ForeverTranslateZ-${{ github.ref_name }}.zip
+            ForeverTranslateZ-${{ github.ref_name }}.exe
+            ForeverHub_Updater.exe
+          generate_release_notes: true

@@ -818,7 +818,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.0";
+        private const string APP_VERSION = "2.1.1";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;

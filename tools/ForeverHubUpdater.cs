@@ -539,10 +539,11 @@ namespace ForeverHubUpdaterApp
                 CopyDirectory(srcAddonDir, dstAddonDir);
                 SafeLog(a.DisplayName + " addon kuruldu -> " + dstAddonDir, colGreen);
 
-                // Download companion EXE if applicable (placed right next to ForeverHub_Updater.exe)
+                // Download companion EXE into %LOCALAPPDATA%\ForeverTranslateZ\ and create Desktop shortcut
                 if (a.HasCompanionExe && !string.IsNullOrEmpty(a.RemoteExeUrl))
                 {
-                    string exeDest = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, a.CompanionExeName);
+                    string exeDest = GetCompanionExePath(a);
+                    Directory.CreateDirectory(Path.GetDirectoryName(exeDest));
                     try
                     {
                         foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(a.CompanionExeName)))
@@ -557,6 +558,11 @@ namespace ForeverHubUpdaterApp
                         wc.DownloadFile(a.RemoteExeUrl, exeDest);
                     }
                     SafeLog(a.CompanionExeName + " indirildi -> " + exeDest, colGreen);
+
+                    if (CreateDesktopShortcut(a.DisplayName, exeDest, a.Description))
+                    {
+                        SafeLog("Masaustune kisayol olusturuldu: " + a.DisplayName + ".lnk", colCyan);
+                    }
                 }
             }
             catch (Exception ex)
@@ -569,9 +575,49 @@ namespace ForeverHubUpdaterApp
             }
         }
 
+        private static string GetCompanionExePath(AddonEntry a)
+        {
+            string appDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                a.FolderName);
+            return Path.Combine(appDir, a.CompanionExeName);
+        }
+
+        private static bool CreateDesktopShortcut(string shortcutName, string targetExePath, string description)
+        {
+            try
+            {
+                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                string lnkPath = Path.Combine(desktop, shortcutName + ".lnk");
+
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return false;
+                object shell = Activator.CreateInstance(shellType);
+                object shortcut = shellType.InvokeMember("CreateShortcut",
+                    System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+
+                Type scType = shortcut.GetType();
+                scType.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { targetExePath });
+                scType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { Path.GetDirectoryName(targetExePath) });
+                scType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { targetExePath + ",0" });
+                scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { description ?? shortcutName });
+                scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void LaunchCompanion(AddonEntry a)
         {
-            string exePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, a.CompanionExeName);
+            string exePath = GetCompanionExePath(a);
+            if (!File.Exists(exePath))
+            {
+                string localFallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, a.CompanionExeName);
+                if (File.Exists(localFallback)) exePath = localFallback;
+            }
             if (!File.Exists(exePath))
             {
                 MessageBox.Show(a.CompanionExeName + " henuz indirilmemis. Once 'Kur / Guncelle' butonuna basin.",
@@ -595,6 +641,11 @@ namespace ForeverHubUpdaterApp
             try
             {
                 Directory.Delete(target, true);
+                if (a.HasCompanionExe)
+                {
+                    string lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), a.DisplayName + ".lnk");
+                    if (File.Exists(lnk)) File.Delete(lnk);
+                }
                 Log(a.DisplayName + " kaldirildi.", colGold);
                 RefreshAllLocal();
             }

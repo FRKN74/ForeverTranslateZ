@@ -3,6 +3,10 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.1.1] - 2026-12-05
+### Added
+- `ForeverHub_Updater.exe` now installs `ForeverTranslateZ.exe` to `%LOCALAPPDATA%\ForeverTranslateZ\` and automatically creates a `ForeverTranslateZ.lnk` shortcut on the Desktop for easy access (and cleans it up on uninstall).
+
 ## [2.1.0] - 2026-12-05
 ### Added
 - Standalone ~55 KB native Windows `.exe` (`tools/ForeverTranslateApp.cs`, zero external dependencies).

@@ -445,8 +445,9 @@ namespace ForeverHubUpdaterApp
 
                     if (a.HasCompanionExe)
                     {
-                        Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]*ForeverTranslateZ[^""]*\.exe)""");
-                        if (!mExe.Success) mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.exe)""");
+                        // Match ONLY the filename after the last '/' so ForeverHub_Updater.exe is never matched!
+                        Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/ForeverTranslateZ\.exe)""");
+                        if (!mExe.Success) mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/ForeverTranslateZ-[^""/]+\.exe)""");
                         if (mExe.Success) a.RemoteExeUrl = mExe.Groups[1].Value;
                     }
                 }

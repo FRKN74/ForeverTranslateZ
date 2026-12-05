@@ -6,7 +6,7 @@
 local addonName, NS = ...
 
 NS.ADDON_NAME = addonName
-NS.VERSION = "2.1.4"
+NS.VERSION = "2.1.5"
 NS.PREFIX = "|cff00d4ff[FTZ]|r "
 
 NS.DEFAULTS = {

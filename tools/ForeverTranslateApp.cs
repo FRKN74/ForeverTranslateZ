@@ -835,7 +835,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.4";
+        private const string APP_VERSION = "2.1.5";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -861,6 +861,7 @@ namespace ForeverTranslateApp
         private PixelBridgeWatcher pixelBridge;
         private System.Windows.Forms.Timer chatLogTimer;
         private System.Windows.Forms.Timer focusTimer;
+        private IntPtr lastForegroundHwnd = IntPtr.Zero;
         private long lastLogPos = -1;
         private string trackedLogPath = "";
         private readonly HashSet<string> seenRawLines = new HashSet<string>();
@@ -1464,6 +1465,12 @@ namespace ForeverTranslateApp
         private void UpdateOverlayVisibility()
         {
             if (overlay == null) return;
+            if (cmbHotkey != null && cmbHotkey.DroppedDown) return;
+
+            IntPtr fg = GetForegroundWindow();
+            bool fgChanged = (fg != lastForegroundHwnd);
+            lastForegroundHwnd = fg;
+
             bool shouldShow = chkLiveOverlay.Checked && (!overlayLocked || IsWowOrSelfForeground());
             if (shouldShow)
             {
@@ -1471,8 +1478,12 @@ namespace ForeverTranslateApp
                 {
                     overlay.Show();
                     overlay.SetLocked(overlayLocked);
+                    overlay.EnsureTopMostNoActivate();
                 }
-                overlay.EnsureTopMostNoActivate();
+                else if (fgChanged && fg != this.Handle)
+                {
+                    overlay.EnsureTopMostNoActivate();
+                }
             }
             else
             {

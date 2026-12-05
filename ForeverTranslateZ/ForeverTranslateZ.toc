@@ -3,7 +3,7 @@
 ## Notes: Real-time EN<->TR chat bridge + clickable [TR] link for ForeverTranslateZ.exe.
 ## Notes-trTR: ForeverTranslateZ.exe icin gercek zamanli canli sohbet koprusu ve tiklanabilir [TR] linki.
 ## Author: FRKN74
-## Version: 2.1.8
+## Version: 2.1.9
 ## SavedVariables: ForeverTranslateZDB
 ## Category-enUS: Chat & Communication
 ## X-Category: Chat & Communication

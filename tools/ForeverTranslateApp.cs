@@ -776,10 +776,6 @@ namespace ForeverTranslateApp
         private const int HOTKEY_TR_TO_EN = 9001;
         private const int HOTKEY_EN_TO_TR = 9002;
         private const int HOTKEY_TOGGLE_LOCK = 9003;
-        private const int HOTKEY_TAB_1 = 9011;
-        private const int HOTKEY_TAB_2 = 9012;
-        private const int HOTKEY_TAB_3 = 9013;
-        private const int HOTKEY_TAB_4 = 9014;
         private const int HOTKEY_REFRESH = 9015;
 
         private const uint MOD_ALT = 0x0001;
@@ -835,7 +831,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.8";
+        private const string APP_VERSION = "2.1.9";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -884,7 +880,7 @@ namespace ForeverTranslateApp
             overlay.OnBoundsSaved = SaveOverlayBounds;
             overlay.OnRefreshClicked = ForceRefreshChatLog;
             overlay.SetLocked(true);
-            overlay.AddMessage("genel", "Bilgi", Color.FromArgb(140, 220, 160), "Sistem", "", "Hazir — Alt+Y:Yenile | Alt+1..4:Sekme | Alt+L:Tasi");
+            overlay.AddMessage("genel", "Bilgi", Color.FromArgb(140, 220, 160), "Sistem", "", "Hazir — Sekmelere tiklayabilir, basliktan surukleyip tasiyabilirsin.");
 
             DetectChatLogPath();
             InitChatLogPosition();
@@ -1237,7 +1233,7 @@ namespace ForeverTranslateApp
 
             chkLiveOverlay = new CheckBox
             {
-                Text = "Canli Turkce Sohbet Overlay (Alt+1..4 Sekme | Alt+Y Yenile)",
+                Text = "Canli Turkce Sohbet Overlay (Alt+Y: Yenile)",
                 Checked = true,
                 ForeColor = colGold,
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold),
@@ -1698,7 +1694,7 @@ namespace ForeverTranslateApp
 
         private void OnCloseCleanupHotkeys()
         {
-            int[] ids = { HOTKEY_TR_TO_EN, HOTKEY_EN_TO_TR, HOTKEY_TOGGLE_LOCK, HOTKEY_TAB_1, HOTKEY_TAB_2, HOTKEY_TAB_3, HOTKEY_TAB_4, HOTKEY_REFRESH };
+            int[] ids = { HOTKEY_TR_TO_EN, HOTKEY_EN_TO_TR, HOTKEY_TOGGLE_LOCK, HOTKEY_REFRESH };
             foreach (int id in ids) try { UnregisterHotKey(this.Handle, id); } catch { }
         }
 
@@ -1773,10 +1769,6 @@ namespace ForeverTranslateApp
             RegisterHotKey(this.Handle, HOTKEY_TR_TO_EN, mod, vk);
             RegisterHotKey(this.Handle, HOTKEY_EN_TO_TR, MOD_ALT | MOD_NOREPEAT, VK_R);
             RegisterHotKey(this.Handle, HOTKEY_TOGGLE_LOCK, MOD_ALT | MOD_NOREPEAT, VK_L);
-            RegisterHotKey(this.Handle, HOTKEY_TAB_1, MOD_ALT | MOD_NOREPEAT, 0x31);
-            RegisterHotKey(this.Handle, HOTKEY_TAB_2, MOD_ALT | MOD_NOREPEAT, 0x32);
-            RegisterHotKey(this.Handle, HOTKEY_TAB_3, MOD_ALT | MOD_NOREPEAT, 0x33);
-            RegisterHotKey(this.Handle, HOTKEY_TAB_4, MOD_ALT | MOD_NOREPEAT, 0x34);
             RegisterHotKey(this.Handle, HOTKEY_REFRESH, MOD_ALT | MOD_NOREPEAT, 0x59);
             UpdateStatusBadge();
         }
@@ -1806,10 +1798,6 @@ namespace ForeverTranslateApp
                 if (id == HOTKEY_TR_TO_EN && chkEnabled.Checked && !isTranslating) TriggerLiveTranslate(false);
                 else if (id == HOTKEY_EN_TO_TR && chkEnabled.Checked && !isTranslating) TriggerLiveTranslate(true);
                 else if (id == HOTKEY_TOGGLE_LOCK) ToggleOverlayLock();
-                else if (id == HOTKEY_TAB_1 && overlay != null) overlay.SelectTab("all");
-                else if (id == HOTKEY_TAB_2 && overlay != null) overlay.SelectTab("genel");
-                else if (id == HOTKEY_TAB_3 && overlay != null) overlay.SelectTab("parti");
-                else if (id == HOTKEY_TAB_4 && overlay != null) overlay.SelectTab("whisper");
                 else if (id == HOTKEY_REFRESH) ForceRefreshChatLog();
             }
             base.WndProc(ref m);

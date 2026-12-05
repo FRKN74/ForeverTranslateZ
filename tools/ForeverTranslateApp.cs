@@ -118,6 +118,7 @@ namespace ForeverTranslateApp
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_FRAMECHANGED = 0x0020;
+        private const uint SWP_SHOWWINDOW = 0x0040;
 
         private const int WM_VSCROLL = 0x0115;
         private const int SB_LINEUP = 0;
@@ -641,7 +642,7 @@ namespace ForeverTranslateApp
                     isTransparentApplied = false;
                 }
                 SetWindowLong(this.Handle, GWL_EXSTYLE, style);
-                SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+                SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             }
             lblHdr.Text = "Canli Turkce Sohbet  (surukle: tasi)";
             lblHdr.ForeColor = locked ? Color.FromArgb(190, 205, 228) : Color.FromArgb(255, 212, 65);
@@ -649,6 +650,22 @@ namespace ForeverTranslateApp
             btnCollapse.Visible = true;
             if (!locked) { this.BringToFront(); lblGrip.BringToFront(); }
             this.Invalidate();
+        }
+
+        public void EnsureTopMostNoActivate()
+        {
+            if (!this.IsHandleCreated) return;
+            this.TopMost = true;
+            SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+
+        public void ResetToVisibleScreen()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            if (isCollapsed) ToggleCollapse();
+            this.Size = new Size(460, 215);
+            this.Location = new Point(22, Math.Max(40, wa.Bottom - this.Height - 240));
+            EnsureTopMostNoActivate();
         }
 
         public void AddMessage(string tabGroup, string channelTag, Color channelColor, string sender, string original, string translated)
@@ -818,7 +835,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.2";
+        private const string APP_VERSION = "2.1.3";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -1435,6 +1452,7 @@ namespace ForeverTranslateApp
                     overlay.Show();
                     overlay.SetLocked(overlayLocked);
                 }
+                overlay.EnsureTopMostNoActivate();
             }
             else
             {
@@ -1656,6 +1674,7 @@ namespace ForeverTranslateApp
         {
             ContextMenu menu = new ContextMenu();
             menu.MenuItems.Add("Pencereyi Ac", delegate { RestoreFromTray(); });
+            menu.MenuItems.Add("Canli Sohbeti Goster / Sifirla", delegate { chkLiveOverlay.Checked = true; overlay.Show(); overlay.ResetToVisibleScreen(); SaveOverlayBounds(); });
             menu.MenuItems.Add("Guncellemeleri Kontrol Et", delegate { CheckForUpdatesAsync(true); });
             menu.MenuItems.Add("Tasi / Boyutlandir (Alt+L)", delegate { ToggleOverlayLock(); });
             menu.MenuItems.Add("Cikis", delegate

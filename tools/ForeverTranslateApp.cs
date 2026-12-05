@@ -835,7 +835,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.6";
+        private const string APP_VERSION = "2.1.7";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -920,7 +920,8 @@ namespace ForeverTranslateApp
                         }
 
                         Match mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.zip)""");
-                        Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.exe)""");
+                        Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/ForeverTranslateZ\.exe)""");
+                        if (!mExe.Success) mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/ForeverTranslateZ-[^""/]+\.exe)""");
                         string zipUrl = mZip.Success ? mZip.Groups[1].Value : null;
                         string exeUrl = mExe.Success ? mExe.Groups[1].Value : null;
 

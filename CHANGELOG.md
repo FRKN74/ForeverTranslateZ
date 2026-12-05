@@ -3,6 +3,12 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.1.2] - 2026-12-05
+### Fixed & Added
+- Embedded custom multi-size **`FTZ`** Win32 icon (`tools/ftz.ico`) into both `ForeverTranslateZ.exe` and `ForeverHub_Updater.exe`.
+- Fixed `ForeverHub_Updater.exe` skipping `ForeverTranslateZ.exe` download and Desktop shortcut when clicked before GitHub API check finishes (added direct fallback download URL).
+- Desktop shortcut `ForeverTranslateZ.lnk` now displays the crisp **`FTZ`** icon.
+
 ## [2.1.1] - 2026-12-05
 ### Added
 - `ForeverHub_Updater.exe` now installs `ForeverTranslateZ.exe` to `%LOCALAPPDATA%\ForeverTranslateZ\` and automatically creates a `ForeverTranslateZ.lnk` shortcut on the Desktop for easy access (and cleans it up on uninstall).

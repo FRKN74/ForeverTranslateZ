@@ -1,4 +1,4 @@
-# Compile ForeverTranslateZ.exe and ForeverHub_Updater.exe using built-in .NET Framework 4.x csc.exe
+# Compile ForeverTranslateZ.exe and ForeverHub_Updater.exe with embedded FTZ icon
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
@@ -11,6 +11,7 @@ Stop-Process -Name "ForeverTranslate","ForeverTranslateZ","ForeverHub_Updater" -
 Start-Sleep -Milliseconds 300
 
 & $csc /nologo /target:winexe /optimize+ /unsafe `
+  /win32icon:tools\ftz.ico `
   /r:System.Windows.Forms.dll `
   /r:System.Drawing.dll `
   /r:System.IO.Compression.FileSystem.dll `
@@ -19,6 +20,7 @@ Start-Sleep -Milliseconds 300
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & $csc /nologo /target:winexe /optimize+ `
+  /win32icon:tools\ftz.ico `
   /r:System.Windows.Forms.dll `
   /r:System.Drawing.dll `
   /r:System.IO.Compression.FileSystem.dll `

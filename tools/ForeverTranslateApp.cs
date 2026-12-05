@@ -67,11 +67,11 @@ namespace ForeverTranslateApp
                     g.FillRectangle(bg, 3, 3, size - 7, size - 7);
                     g.DrawRectangle(border, 3, 3, size - 7, size - 7);
                 }
-                using (Font f = new Font("Segoe UI", size * 0.36f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font f = new Font("Segoe UI", size * 0.30f, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (SolidBrush fg = new SolidBrush(Color.FromArgb(255, 94, 234, 212)))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    g.DrawString("FT", f, fg, new RectangleF(0, 1, size, size), sf);
+                    g.DrawString("FTZ", f, fg, new RectangleF(0, 1, size, size), sf);
                 }
                 IntPtr hIcon = bmp.GetHicon();
                 try { return (Icon)Icon.FromHandle(hIcon).Clone(); }
@@ -818,7 +818,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.1";
+        private const string APP_VERSION = "2.1.2";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;

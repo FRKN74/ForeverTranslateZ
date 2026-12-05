@@ -540,8 +540,11 @@ namespace ForeverHubUpdaterApp
                 SafeLog(a.DisplayName + " addon kuruldu -> " + dstAddonDir, colGreen);
 
                 // Download companion EXE into %LOCALAPPDATA%\ForeverTranslateZ\ and create Desktop shortcut
-                if (a.HasCompanionExe && !string.IsNullOrEmpty(a.RemoteExeUrl))
+                if (a.HasCompanionExe)
                 {
+                    string exeUrl = !string.IsNullOrEmpty(a.RemoteExeUrl)
+                        ? a.RemoteExeUrl
+                        : "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/releases/latest/download/" + a.CompanionExeName;
                     string exeDest = GetCompanionExePath(a);
                     Directory.CreateDirectory(Path.GetDirectoryName(exeDest));
                     try
@@ -555,13 +558,18 @@ namespace ForeverHubUpdaterApp
                     using (WebClient wc = new WebClient())
                     {
                         wc.Headers.Add("User-Agent", "ForeverHubUpdater/1.0");
-                        wc.DownloadFile(a.RemoteExeUrl, exeDest);
+                        wc.DownloadFile(exeUrl, exeDest);
                     }
                     SafeLog(a.CompanionExeName + " indirildi -> " + exeDest, colGreen);
 
-                    if (CreateDesktopShortcut(a.DisplayName, exeDest, a.Description))
+                    string scErr;
+                    if (CreateDesktopShortcut(a.DisplayName, exeDest, a.Description, out scErr))
                     {
-                        SafeLog("Masaustune kisayol olusturuldu: " + a.DisplayName + ".lnk", colCyan);
+                        SafeLog("Masaustune FTZ ikonlu kisayol olusturuldu: " + a.DisplayName + ".lnk", colCyan);
+                    }
+                    else
+                    {
+                        SafeLog("Masaustu kisayolu olusturulamadi: " + scErr, colRed);
                     }
                 }
             }
@@ -583,15 +591,16 @@ namespace ForeverHubUpdaterApp
             return Path.Combine(appDir, a.CompanionExeName);
         }
 
-        private static bool CreateDesktopShortcut(string shortcutName, string targetExePath, string description)
+        private static bool CreateDesktopShortcut(string shortcutName, string targetExePath, string description, out string error)
         {
+            error = "";
             try
             {
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 string lnkPath = Path.Combine(desktop, shortcutName + ".lnk");
 
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                if (shellType == null) return false;
+                if (shellType == null) { error = "WScript.Shell bulunamadi"; return false; }
                 object shell = Activator.CreateInstance(shellType);
                 object shortcut = shellType.InvokeMember("CreateShortcut",
                     System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
@@ -602,10 +611,11 @@ namespace ForeverHubUpdaterApp
                 scType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { targetExePath + ",0" });
                 scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { description ?? shortcutName });
                 scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
-                return true;
+                return File.Exists(lnkPath);
             }
-            catch
+            catch (Exception ex)
             {
+                error = ex.Message;
                 return false;
             }
         }

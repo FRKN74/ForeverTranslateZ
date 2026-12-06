@@ -594,12 +594,88 @@ namespace ForeverHubUpdaterApp
                     wc.DownloadFile(exeUrl, exeDest);
                 }
                 SafeLog(a.CompanionExeName + " masaustune indirildi -> " + exeDest, colGreen);
+
+                // Also download standalone offline neural engine + EN<->TR models (once, zero Python required)
+                EnsureOfflineEngineAndModelsSync(a);
                 return File.Exists(exeDest);
             }
             catch (Exception ex)
             {
                 SafeLog(a.CompanionExeName + " indirme hatasi: " + ex.Message, colRed);
                 return false;
+            }
+        }
+
+        private void EnsureOfflineEngineAndModelsSync(AddonEntry a)
+        {
+            string localDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ForeverTranslateZ");
+            string modelsDir = Path.Combine(localDir, "models");
+            Directory.CreateDirectory(modelsDir);
+
+            // 1. Standalone FTZ_OfflineEngine.exe (~25 MB, zero Python needed)
+            string engineDest = Path.Combine(localDir, "FTZ_OfflineEngine.exe");
+            if (!File.Exists(engineDest) || new FileInfo(engineDest).Length < 5000000)
+            {
+                try
+                {
+                    foreach (Process p in Process.GetProcessesByName("FTZ_OfflineEngine"))
+                    {
+                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                    }
+                }
+                catch { }
+                string engineUrl = "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/releases/latest/download/FTZ_OfflineEngine.exe";
+                SafeLog("Offline ceviri motoru indiriliyor (~25 MB, tek seferlik)...", colGold);
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "ForeverHubUpdater/1.0");
+                    wc.DownloadFile(engineUrl, engineDest);
+                }
+                SafeLog("Offline motor hazir -> " + engineDest, colGreen);
+            }
+
+            // 2. Open-source Argos EN<->TR models (~45 MB each, one-time download)
+            string[][] modelPairs = new string[][]
+            {
+                new string[] { "tr_en", "https://argos-net.com/v1/translate-tr_en-1_5.argosmodel" },
+                new string[] { "en_tr", "https://argos-net.com/v1/translate-en_tr-1_5.argosmodel" }
+            };
+            foreach (string[] pair in modelPairs)
+            {
+                string pairName = pair[0];
+                string modelUrl = pair[1];
+                string targetDir = Path.Combine(modelsDir, pairName);
+                if (File.Exists(Path.Combine(targetDir, "model", "model.bin")))
+                    continue;
+
+                SafeLog("Offline dil modeli indiriliyor (" + pairName + ", ~45 MB, tek seferlik)...", colGold);
+                string tmpZip = Path.Combine(modelsDir, pairName + ".zip");
+                string tmpExt = Path.Combine(modelsDir, "_tmp_" + pairName);
+                try
+                {
+                    if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true);
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "ForeverHubUpdater/1.0");
+                        wc.DownloadFile(modelUrl, tmpZip);
+                    }
+                    ZipFile.ExtractToDirectory(tmpZip, tmpExt);
+                    string[] modelBins = Directory.GetFiles(tmpExt, "model.bin", SearchOption.AllDirectories);
+                    if (modelBins.Length > 0)
+                    {
+                        string pairRoot = Path.GetDirectoryName(Path.GetDirectoryName(modelBins[0]));
+                        if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                        CopyDirectory(pairRoot, targetDir);
+                        SafeLog("Dil modeli hazir: " + pairName, colGreen);
+                    }
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                    try { if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true); } catch { }
+                }
             }
         }
 

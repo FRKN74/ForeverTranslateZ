@@ -831,7 +831,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.1.9";
+        private const string APP_VERSION = "2.2.0";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -855,6 +855,7 @@ namespace ForeverTranslateApp
         private LiveOverlayForm overlay;
         private bool overlayLocked = true;
         private PixelBridgeWatcher pixelBridge;
+        private OfflineEngineClient offlineEngine;
         private System.Windows.Forms.Timer chatLogTimer;
         private System.Windows.Forms.Timer focusTimer;
         private IntPtr lastForegroundHwnd = IntPtr.Zero;
@@ -889,6 +890,8 @@ namespace ForeverTranslateApp
             StartPixelBridge();
             StartFocusWatcher();
             UpdateOverlayVisibility();
+            offlineEngine = new OfflineEngineClient(delegate(string m) { SafeLog(m, colCyan); });
+            offlineEngine.PrewarmAsync();
             CheckForUpdatesAsync(false);
         }
 
@@ -1747,6 +1750,7 @@ namespace ForeverTranslateApp
             }
             SaveOverlayBounds();
             OnCloseCleanupHotkeys();
+            if (offlineEngine != null) offlineEngine.Dispose();
             if (pixelBridge != null) pixelBridge.Stop();
             if (focusTimer != null) focusTimer.Stop();
             if (chatLogTimer != null) chatLogTimer.Stop();
@@ -1962,6 +1966,18 @@ namespace ForeverTranslateApp
                 text = Regex.Replace(text, @"\blonca\b", "guild", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\bzindan\b", "dungeon", RegexOptions.IgnoreCase);
             }
+            else if (tl == "tr")
+            {
+                text = Regex.Replace(text, @"\boom\b", "out of mana", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\blfg\b", "looking for group", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\blfm\b", "looking for more", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bbrb\b", "be right back", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bomw\b", "on my way", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bwts\b", "want to sell", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bwtb\b", "want to buy", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bty\b", "thank you", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bnp\b", "no problem", RegexOptions.IgnoreCase);
+            }
             return text;
         }
 
@@ -1975,49 +1991,21 @@ namespace ForeverTranslateApp
                 if (trCache.TryGetValue(key, out cached)) return cached;
             }
 
+            // Skip translating already-Turkish text when translating EN -> TR
+            if (tl == "tr" && Regex.IsMatch(text, @"[çğıİöşüÇĞÖŞÜ]"))
+            {
+                detectedLang = "tr";
+                return text;
+            }
+
             string query = PreprocessJargon(text, sl, tl);
             string result = null;
 
-            // 1. Primary: Google Translate
-            try
+            // 100% Offline, Quota-Free Local Neural Engine (FTZ_OfflineEngine.exe)
+            if (offlineEngine != null)
             {
-                string url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl="
-                    + sl + "&tl=" + tl + "&dt=t&q=" + Uri.EscapeDataString(query);
-                using (WebClient wc = new WebClient())
-                {
-                    wc.Encoding = Encoding.UTF8;
-                    wc.Headers.Add("User-Agent", "Mozilla/5.0");
-                    string json = wc.DownloadString(url);
-                    Match mLang = Regex.Match(json, @"\],null,""([a-zA-Z\-]+)""");
-                    if (mLang.Success) detectedLang = mLang.Groups[1].Value;
-                    result = ParseGoogleTranslateJson(json);
-                }
-            }
-            catch { }
-
-            // 2. Fallback: MyMemory (free 50k/day tier) if Google rate-limits (429)
-            if (string.IsNullOrWhiteSpace(result))
-            {
-                try
-                {
-                    string msl = (sl == "auto") ? "en" : sl;
-                    string url = "https://api.mymemory.translated.net/get?q=" + Uri.EscapeDataString(query)
-                        + "&langpair=" + msl + "|" + tl + "&de=forevertranslate@example.com";
-                    using (WebClient wc = new WebClient())
-                    {
-                        wc.Encoding = Encoding.UTF8;
-                        string json = wc.DownloadString(url);
-                        Match m = Regex.Match(json, @"""translatedText""\s*:\s*""((?:\\.|[^""\\])*)""");
-                        if (m.Success)
-                        {
-                            int idx = 0;
-                            string parsed = ReadJsonString(m.Groups[1].Value + "\"", ref idx);
-                            if (!string.IsNullOrWhiteSpace(parsed) && parsed.IndexOf("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) < 0)
-                                result = parsed.Trim();
-                        }
-                    }
-                }
-                catch { }
+                string src = (sl == "auto") ? (tl == "tr" ? "en" : "tr") : sl;
+                result = offlineEngine.Translate(query, src, tl);
             }
 
             if (!string.IsNullOrWhiteSpace(result))
@@ -2334,6 +2322,173 @@ namespace ForeverTranslateApp
                 string txt = Encoding.UTF8.GetString(ms.ToArray());
                 if (onMessage != null) onMessage(pktType, txt);
             }
+        }
+    }
+
+    // =====================================================================
+    // %100 OFFLINE, KOTASIZ YEREL CEVIRI MOTORU ISTEMCISI (FTZ_OfflineEngine.exe)
+    // =====================================================================
+    public class OfflineEngineClient : IDisposable
+    {
+        private readonly object ioLock = new object();
+        private readonly Action<string> logFn;
+        private Process proc;
+        private StreamWriter stdin;
+        private StreamReader stdout;
+        private bool ready;
+        private int reqId;
+
+        public OfflineEngineClient(Action<string> logFn) { this.logFn = logFn; }
+
+        public void PrewarmAsync()
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                lock (ioLock) { EnsureStarted(); }
+            });
+        }
+
+        private static string FindEngineExe()
+        {
+            string localApp = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ForeverTranslateZ", "FTZ_OfflineEngine.exe");
+            if (File.Exists(localApp)) return localApp;
+            string beside = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FTZ_OfflineEngine.exe");
+            if (File.Exists(beside)) return beside;
+            return null;
+        }
+
+        private bool EnsureStarted()
+        {
+            if (proc != null && !proc.HasExited && ready) return true;
+            StopInternal();
+
+            string exe = FindEngineExe();
+            if (string.IsNullOrEmpty(exe))
+            {
+                if (logFn != null) logFn("Offline motor bulunamadi (FTZ_OfflineEngine.exe). ForeverHub ile kurun.");
+                return false;
+            }
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = new UTF8Encoding(false),
+                    WorkingDirectory = Path.GetDirectoryName(exe)
+                };
+                proc = Process.Start(psi);
+                if (proc == null) return false;
+                stdin = new StreamWriter(proc.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+                stdout = proc.StandardOutput;
+
+                string readyLine = stdout.ReadLine();
+                if (!string.IsNullOrEmpty(readyLine) && readyLine.IndexOf("\"ready\": true", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    ready = true;
+                    if (logFn != null) logFn("Offline ceviri motoru hazir (0 kota, %100 yerel).");
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (logFn != null) logFn("Offline motor hatasi: " + ex.Message);
+            }
+            StopInternal();
+            return false;
+        }
+
+        public string Translate(string text, string src, string tgt)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            lock (ioLock)
+            {
+                if (!EnsureStarted()) return null;
+                try
+                {
+                    reqId++;
+                    string json = "{\"id\":" + reqId + ",\"src\":\"" + EscapeJson(src) + "\",\"tgt\":\"" + EscapeJson(tgt) + "\",\"text\":\"" + EscapeJson(text) + "\"}";
+                    stdin.WriteLine(json);
+                    string resp = stdout.ReadLine();
+                    if (string.IsNullOrEmpty(resp)) { StopInternal(); return null; }
+                    Match m = Regex.Match(resp, @"""text""\s*:\s*""((?:\\.|[^""\\])*)""");
+                    if (!m.Success) return null;
+                    return UnescapeJson(m.Groups[1].Value).Trim();
+                }
+                catch
+                {
+                    StopInternal();
+                    return null;
+                }
+            }
+        }
+
+        private static string EscapeJson(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder(s.Length + 8);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\\') sb.Append("\\\\");
+                else if (c == '"') sb.Append("\\\"");
+                else if (c == '\r' || c == '\n' || c == '\t') sb.Append(' ');
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static string UnescapeJson(string s)
+        {
+            StringBuilder sb = new StringBuilder(s.Length);
+            int i = 0, n = s.Length;
+            while (i < n)
+            {
+                char c = s[i++];
+                if (c == '\\' && i < n)
+                {
+                    char e = s[i++];
+                    if (e == '"') sb.Append('"');
+                    else if (e == '\\') sb.Append('\\');
+                    else if (e == '/') sb.Append('/');
+                    else if (e == 'n' || e == 't') sb.Append(' ');
+                    else if (e == 'u' && i + 4 <= n)
+                    {
+                        int code;
+                        if (int.TryParse(s.Substring(i, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                            sb.Append((char)code);
+                        i += 4;
+                    }
+                }
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private void StopInternal()
+        {
+            ready = false;
+            try { if (stdin != null) stdin.Dispose(); } catch { }
+            stdin = null;
+            stdout = null;
+            if (proc != null)
+            {
+                try { if (!proc.HasExited) proc.Kill(); } catch { }
+                try { proc.Dispose(); } catch { }
+                proc = null;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (ioLock) { StopInternal(); }
         }
     }
 }

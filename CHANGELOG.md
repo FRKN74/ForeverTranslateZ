@@ -3,6 +3,13 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] - 2026-12-06
+### Added & Changed
+- **100% Offline, Quota-Free Local Translation Engine (`FTZ_OfflineEngine.exe`):** Replaced rate-limited online free endpoints with a standalone PyInstaller-bundled CTranslate2 + SentencePiece CPU `int8` neural translation worker (zero API keys, zero daily limits, zero internet dependency after one-time setup, zero Python required on user PCs).
+- **One-Click Model & Engine Setup in `ForeverHub_Updater.exe`:** Automatically downloads `FTZ_OfflineEngine.exe` from GitHub Releases and open-source Argos `tr_en` & `en_tr` models (~90 MB total) into `%LOCALAPPDATA%\ForeverTranslateZ\` once per PC.
+- **Pre-warmed Worker & Low Latency:** `ForeverTranslateZ.exe` pre-warms `FTZ_OfflineEngine.exe` at startup for ~80–100 ms EN ↔ TR translations with WoW jargon preprocessing and LRU caching.
+- **GitHub Actions Release Pipeline:** Automatically builds and attaches `FTZ_OfflineEngine.exe` alongside `ForeverTranslateZ.exe`, `ForeverHub_Updater.exe`, and the addon ZIP.
+
 ## [2.1.2] - 2026-12-05
 ### Fixed & Added
 - Embedded custom multi-size **`FTZ`** Win32 icon (`tools/ftz.ico`) into both `ForeverTranslateZ.exe` and `ForeverHub_Updater.exe`.

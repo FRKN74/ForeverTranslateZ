@@ -3,6 +3,12 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.1] - 2026-12-13
+### Fixed
+- Eliminated continuous chat overlay flicker/refresh by replacing per-message `rtb.Clear()` + `Redraw()` after 60 lines with `WM_SETREDRAW`-guarded updates and batched trimming (trim at 140 → 100 entries).
+- Preserved manual scroll position when reading older messages in the live chat overlay (auto-scrolls only when already near the bottom).
+- Unified thread-safe 60-second message deduplication (`sender|message`) between real-time `PixelBridge` and `WoWChatLog.txt` to prevent duplicate message bursts on log flush.
+
 ## [2.2.0] - 2026-12-06
 ### Added & Changed
 - **100% Offline, Quota-Free Local Translation Engine (`FTZ_OfflineEngine.exe`):** Replaced rate-limited online free endpoints with a standalone PyInstaller-bundled CTranslate2 + SentencePiece CPU `int8` neural translation worker (zero API keys, zero daily limits, zero internet dependency after one-time setup, zero Python required on user PCs).

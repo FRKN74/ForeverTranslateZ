@@ -120,14 +120,45 @@ namespace ForeverTranslateApp
         private const uint SWP_FRAMECHANGED = 0x0020;
         private const uint SWP_SHOWWINDOW = 0x0040;
 
+        private const int WM_SETREDRAW = 0x000B;
         private const int WM_VSCROLL = 0x0115;
         private const int SB_LINEUP = 0;
         private const int SB_LINEDOWN = 1;
         private const int SB_PAGEUP = 2;
         private const int SB_PAGEDOWN = 3;
+        private const int SB_BOTTOM = 7;
+        private const int SB_VERT = 1;
+        private const int EM_GETSCROLLPOS = 0x04DD;
+        private const int EM_SETSCROLLPOS = 0x04DE;
+        private const uint SIF_RANGE = 0x0001;
+        private const uint SIF_PAGE = 0x0002;
+        private const uint SIF_POS = 0x0004;
+        private const uint SIF_TRACKPOS = 0x0010;
+        private const uint SIF_ALL = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT_API { public int X, Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SCROLLINFO
+        {
+            public uint cbSize;
+            public uint fMask;
+            public int nMin;
+            public int nMax;
+            public uint nPage;
+            public int nPos;
+            public int nTrackPos;
+        }
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref POINT_API lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetScrollInfo(IntPtr hwnd, int nBar, ref SCROLLINFO lpsi);
 
         private bool draggingMove = false;
         private Point dragStartCursor;
@@ -160,7 +191,8 @@ namespace ForeverTranslateApp
         private bool showOriginalLine = false;
 
         private readonly List<OverlayEntry> entries = new List<OverlayEntry>();
-        private const int MAX_ENTRIES = 60;
+        private const int MAX_ENTRIES = 100;
+        private const int TRIM_TRIGGER = 140;
 
         private readonly Font fntTime   = new Font("Consolas", 8.2F, FontStyle.Regular);
         private readonly Font fntTag    = new Font("Segoe UI", 9F, FontStyle.Bold);
@@ -668,6 +700,36 @@ namespace ForeverTranslateApp
             EnsureTopMostNoActivate();
         }
 
+        private bool IsNearBottom()
+        {
+            if (rtb == null || !rtb.IsHandleCreated) return true;
+            try
+            {
+                SCROLLINFO si = new SCROLLINFO();
+                si.cbSize = (uint)Marshal.SizeOf(typeof(SCROLLINFO));
+                si.fMask = SIF_ALL;
+                if (!GetScrollInfo(rtb.Handle, SB_VERT, ref si)) return true;
+                if (si.nMax <= (int)si.nPage) return true;
+                return (si.nPos + (int)si.nPage) >= (si.nMax - 24);
+            }
+            catch { return true; }
+        }
+
+        private void BeginRtbUpdate()
+        {
+            if (rtb != null && rtb.IsHandleCreated)
+                SendMessage(rtb.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        private void EndRtbUpdate()
+        {
+            if (rtb != null && rtb.IsHandleCreated)
+            {
+                SendMessage(rtb.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                rtb.Invalidate();
+            }
+        }
+
         public void AddMessage(string tabGroup, string channelTag, Color channelColor, string sender, string original, string translated)
         {
             OverlayEntry entry = new OverlayEntry
@@ -681,8 +743,12 @@ namespace ForeverTranslateApp
                 Translated = translated
             };
             entries.Add(entry);
-            bool trimmed = false;
-            while (entries.Count > MAX_ENTRIES) { entries.RemoveAt(0); trimmed = true; }
+            bool needTrim = false;
+            if (entries.Count > TRIM_TRIGGER)
+            {
+                entries.RemoveRange(0, entries.Count - MAX_ENTRIES);
+                needTrim = true;
+            }
 
             if (activeTab != "all" && activeTab != tabGroup)
             {
@@ -693,12 +759,36 @@ namespace ForeverTranslateApp
                 }
                 return;
             }
-            if (trimmed) Redraw();
+
+            bool wasNearBottom = IsNearBottom();
+            POINT_API savedPos = new POINT_API();
+            if (!wasNearBottom && rtb.IsHandleCreated)
+                SendMessage(rtb.Handle, EM_GETSCROLLPOS, IntPtr.Zero, ref savedPos);
+
+            if (needTrim)
+            {
+                Redraw(wasNearBottom, savedPos);
+            }
             else
             {
-                AppendEntryToRtb(entry);
-                rtb.SelectionStart = rtb.TextLength;
-                rtb.ScrollToCaret();
+                BeginRtbUpdate();
+                try
+                {
+                    AppendEntryToRtb(entry);
+                    if (wasNearBottom)
+                    {
+                        rtb.SelectionStart = rtb.TextLength;
+                        SendMessage(rtb.Handle, WM_VSCROLL, (IntPtr)SB_BOTTOM, IntPtr.Zero);
+                    }
+                    else if (rtb.IsHandleCreated)
+                    {
+                        SendMessage(rtb.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref savedPos);
+                    }
+                }
+                finally
+                {
+                    EndRtbUpdate();
+                }
             }
         }
 
@@ -742,28 +832,48 @@ namespace ForeverTranslateApp
 
         private void Redraw()
         {
-            rtb.SuspendLayout();
-            rtb.Clear();
-            int shown = 0;
-            for (int i = 0; i < entries.Count; i++)
+            POINT_API zero = new POINT_API();
+            Redraw(true, zero);
+        }
+
+        private void Redraw(bool scrollToBottom, POINT_API savedPos)
+        {
+            BeginRtbUpdate();
+            try
             {
-                OverlayEntry e = entries[i];
-                if (activeTab != "all" && e.TabGroup != activeTab) continue;
-                AppendEntryToRtb(e);
-                shown++;
+                rtb.Clear();
+                int shown = 0;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    OverlayEntry e = entries[i];
+                    if (activeTab != "all" && e.TabGroup != activeTab) continue;
+                    AppendEntryToRtb(e);
+                    shown++;
+                }
+                if (shown == 0)
+                {
+                    string emptyHint = activeTab == "parti"
+                        ? "Henuz Parti / Raid / Zindan / Guild mesaji yok."
+                        : (activeTab == "whisper" ? "Henuz Whisper (fisilti) mesaji yok." : "Henuz mesaj yok.");
+                    rtb.SelectionColor = Color.FromArgb(130, 145, 170);
+                    rtb.SelectionFont = fntOrig;
+                    rtb.AppendText("  " + emptyHint + Environment.NewLine);
+                }
+                if (scrollToBottom)
+                {
+                    rtb.SelectionStart = rtb.TextLength;
+                    if (rtb.IsHandleCreated)
+                        SendMessage(rtb.Handle, WM_VSCROLL, (IntPtr)SB_BOTTOM, IntPtr.Zero);
+                }
+                else if (rtb.IsHandleCreated)
+                {
+                    SendMessage(rtb.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref savedPos);
+                }
             }
-            if (shown == 0)
+            finally
             {
-                string emptyHint = activeTab == "parti"
-                    ? "Henuz Parti / Raid / Zindan / Guild mesaji yok."
-                    : (activeTab == "whisper" ? "Henuz Whisper (fisilti) mesaji yok." : "Henuz mesaj yok.");
-                rtb.SelectionColor = Color.FromArgb(130, 145, 170);
-                rtb.SelectionFont = fntOrig;
-                rtb.AppendText("  " + emptyHint + Environment.NewLine);
+                EndRtbUpdate();
             }
-            rtb.SelectionStart = rtb.TextLength;
-            rtb.ScrollToCaret();
-            rtb.ResumeLayout();
         }
     }
 
@@ -831,7 +941,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.2.0";
+        private const string APP_VERSION = "2.2.1";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -861,9 +971,34 @@ namespace ForeverTranslateApp
         private IntPtr lastForegroundHwnd = IntPtr.Zero;
         private long lastLogPos = -1;
         private string trackedLogPath = "";
-        private readonly HashSet<string> seenRawLines = new HashSet<string>();
+        private readonly Dictionary<string, DateTime> seenMessages = new Dictionary<string, DateTime>();
+        private readonly object dedupLock = new object();
         private readonly Dictionary<string, string> trCache = new Dictionary<string, string>();
         private readonly object cacheLock = new object();
+
+        private bool TryMarkMessageSeen(string sender, string message)
+        {
+            string key = ((sender ?? "").Trim().ToLowerInvariant()) + "|" + ((message ?? "").Trim().ToLowerInvariant());
+            DateTime now = DateTime.UtcNow;
+            lock (dedupLock)
+            {
+                DateTime prev;
+                if (seenMessages.TryGetValue(key, out prev) && (now - prev).TotalSeconds < 60.0)
+                    return false;
+                seenMessages[key] = now;
+                if (seenMessages.Count > 600)
+                {
+                    List<string> stale = new List<string>();
+                    foreach (KeyValuePair<string, DateTime> kv in seenMessages)
+                    {
+                        if ((now - kv.Value).TotalSeconds >= 60.0) stale.Add(kv.Key);
+                    }
+                    for (int i = 0; i < stale.Count; i++) seenMessages.Remove(stale[i]);
+                    if (seenMessages.Count > 600) seenMessages.Clear();
+                }
+                return true;
+            }
+        }
 
         private bool isTranslating = false;
         private bool forceExit = false;
@@ -1126,9 +1261,7 @@ namespace ForeverTranslateApp
                 channelColor = Color.FromArgb(235, 195, 165);
             }
 
-            string dedup = sender + "|" + message;
-            if (!seenRawLines.Add(dedup)) return;
-            if (seenRawLines.Count > 1000) seenRawLines.Clear();
+            if (!TryMarkMessageSeen(sender, message)) return;
 
             string capGroup = tabGroup, capTag = channelTag, capSender = sender, capMsg = message;
             Color capColor = channelColor;
@@ -1540,12 +1673,11 @@ namespace ForeverTranslateApp
                         while ((ln = sr.ReadLine()) != null)
                         {
                             ln = ln.Replace("\0", "").Trim();
-                            if (!string.IsNullOrEmpty(ln) && seenRawLines.Add(ln))
+                            if (!string.IsNullOrEmpty(ln))
                                 ProcessChatLogLine(ln);
                         }
                     }
                     lastLogPos = fs.Position;
-                    if (seenRawLines.Count > 1000) seenRawLines.Clear();
                 }
             }
             catch { }
@@ -1580,11 +1712,8 @@ namespace ForeverTranslateApp
                 int startIdx = Math.Max(0, tailLines.Count - 20);
                 for (int i = startIdx; i < tailLines.Count; i++)
                 {
-                    if (seenRawLines.Add(tailLines[i]))
-                    {
-                        ProcessChatLogLine(tailLines[i]);
+                    if (ProcessChatLogLine(tailLines[i]))
                         added++;
-                    }
                 }
                 Log("Yenile: " + (added > 0 ? (added + " yeni satir.") : "Yeni mesaj yok."), colMuted);
             }
@@ -1607,13 +1736,13 @@ namespace ForeverTranslateApp
             return idx > 0 ? name.Substring(0, idx) : name;
         }
 
-        private void ProcessChatLogLine(string rawLine)
+        private bool ProcessChatLogLine(string rawLine)
         {
-            if (string.IsNullOrWhiteSpace(rawLine)) return;
+            if (string.IsNullOrWhiteSpace(rawLine)) return false;
             Match mTime = Regex.Match(rawLine, @"^\d+/\d+\s+\d+:\d+:\d+\.\d+\s+(.+)$");
             string body = mTime.Success ? mTime.Groups[1].Value.Trim() : rawLine.Trim();
             body = CleanWowLinks(body);
-            if (string.IsNullOrEmpty(body)) return;
+            if (string.IsNullOrEmpty(body)) return false;
 
             string tabGroup = "genel";
             string channelTag = null;
@@ -1638,7 +1767,7 @@ namespace ForeverTranslateApp
                     channelTag = ch.Length > 10 ? ch.Substring(0, 10) : ch;
                     channelColor = Color.FromArgb(235, 195, 165);
                 }
-                else return;
+                else return false;
             }
             else
             {
@@ -1646,18 +1775,19 @@ namespace ForeverTranslateApp
                 if (mVerb.Success)
                 {
                     sender = StripRealm(mVerb.Groups[1].Value.Trim());
-                    if (sender.StartsWith("To ", StringComparison.OrdinalIgnoreCase)) return;
+                    if (sender.StartsWith("To ", StringComparison.OrdinalIgnoreCase)) return false;
                     string verb = mVerb.Groups[2].Value.ToLowerInvariant();
                     message = mVerb.Groups[3].Value.Trim();
                     if (verb == "whispers") { tabGroup = "whisper"; channelTag = "Whisper"; channelColor = Color.FromArgb(230, 135, 255); }
                     else if (verb == "yells") { tabGroup = "genel"; channelTag = "Yell"; channelColor = Color.FromArgb(255, 95, 95); }
                     else { tabGroup = "genel"; channelTag = "Say"; channelColor = Color.FromArgb(235, 238, 245); }
                 }
-                else return;
+                else return false;
             }
 
             string cleanMsg = message.Trim();
-            if (string.IsNullOrWhiteSpace(cleanMsg)) return;
+            if (string.IsNullOrWhiteSpace(cleanMsg)) return false;
+            if (!TryMarkMessageSeen(sender, cleanMsg)) return false;
 
             string capGroup = tabGroup, capTag = channelTag, capSender = sender, capMsg = cleanMsg;
             Color capColor = channelColor;
@@ -1683,6 +1813,7 @@ namespace ForeverTranslateApp
                     });
                 }
             });
+            return true;
         }
 
         private void ToggleOverlayLock()

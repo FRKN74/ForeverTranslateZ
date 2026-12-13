@@ -186,6 +186,8 @@ namespace ForeverTranslateApp
         private bool isLocked = true;
         private bool isCollapsed = false;
         private bool isTransparentApplied = true;
+        private bool isHovered = false;
+        private double baseOpacity = 0.60;
         private readonly System.Windows.Forms.Timer hoverTimer;
         private int expandedHeight = 215;
         private bool showOriginalLine = false;
@@ -220,11 +222,11 @@ namespace ForeverTranslateApp
             this.ShowInTaskbar = false;
             this.TopMost = true;
             this.StartPosition = FormStartPosition.Manual;
-            this.MinimumSize = new Size(260, 26);
+            this.MinimumSize = new Size(260, 24);
             this.Size = new Size(460, 215);
-            this.BackColor = Color.FromArgb(13, 17, 26);
-            this.Opacity = 0.86;
-            this.Padding = new Padding(2);
+            this.BackColor = Color.FromArgb(6, 7, 10);
+            this.Opacity = baseOpacity;
+            this.Padding = new Padding(1);
 
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             this.Location = new Point(22, wa.Bottom - this.Height - 240);
@@ -232,8 +234,8 @@ namespace ForeverTranslateApp
             headerPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 22,
-                BackColor = Color.FromArgb(22, 28, 42)
+                Height = 19,
+                BackColor = Color.FromArgb(10, 11, 15)
             };
             this.Controls.Add(headerPanel);
 
@@ -241,10 +243,10 @@ namespace ForeverTranslateApp
             {
                 Text = "-",
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(36, 46, 68),
-                ForeColor = Color.FromArgb(230, 236, 246),
-                Font = new Font("Consolas", 9F, FontStyle.Bold),
-                Size = new Size(22, 18),
+                BackColor = Color.FromArgb(14, 16, 22),
+                ForeColor = Color.FromArgb(190, 175, 135),
+                Font = new Font("Consolas", 8.5F, FontStyle.Bold),
+                Size = new Size(20, 17),
                 Dock = DockStyle.Right,
                 Cursor = Cursors.Hand,
                 TabStop = false
@@ -255,12 +257,12 @@ namespace ForeverTranslateApp
 
             btnRefresh = new Label
             {
-                Text = "Yenile",
-                BackColor = Color.FromArgb(32, 54, 86),
-                ForeColor = Color.FromArgb(145, 225, 255),
-                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                Text = "↻",
+                BackColor = Color.FromArgb(14, 16, 22),
+                ForeColor = Color.FromArgb(220, 190, 105),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Width = 52,
+                Width = 22,
                 Dock = DockStyle.Right,
                 Cursor = Cursors.Hand
             };
@@ -271,10 +273,10 @@ namespace ForeverTranslateApp
             {
                 Text = "▼",
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(30, 40, 60),
-                ForeColor = Color.FromArgb(190, 210, 235),
-                Font = new Font("Segoe UI", 7.5F, FontStyle.Bold),
-                Size = new Size(22, 18),
+                BackColor = Color.FromArgb(14, 16, 22),
+                ForeColor = Color.FromArgb(170, 162, 140),
+                Font = new Font("Segoe UI", 6.8F, FontStyle.Bold),
+                Size = new Size(20, 17),
                 Dock = DockStyle.Right,
                 Cursor = Cursors.Hand,
                 TabStop = false
@@ -287,10 +289,10 @@ namespace ForeverTranslateApp
             {
                 Text = "▲",
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(30, 40, 60),
-                ForeColor = Color.FromArgb(190, 210, 235),
-                Font = new Font("Segoe UI", 7.5F, FontStyle.Bold),
-                Size = new Size(22, 18),
+                BackColor = Color.FromArgb(14, 16, 22),
+                ForeColor = Color.FromArgb(170, 162, 140),
+                Font = new Font("Segoe UI", 6.8F, FontStyle.Bold),
+                Size = new Size(20, 17),
                 Dock = DockStyle.Right,
                 Cursor = Cursors.Hand,
                 TabStop = false
@@ -301,12 +303,12 @@ namespace ForeverTranslateApp
 
             lblHdr = new Label
             {
-                Text = "Forever Translate — Canli Turkce Sohbet",
-                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(240, 195, 75),
+                Text = "Turkce Sohbet",
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(178, 152, 92),
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(6, 0, 0, 0),
+                Padding = new Padding(5, 0, 0, 0),
                 Cursor = Cursors.SizeAll
             };
             MouseEventHandler dragDown = delegate(object s, MouseEventArgs e)
@@ -345,13 +347,13 @@ namespace ForeverTranslateApp
             headerPanel.Controls.Add(lblHdr);
             lblHdr.BringToFront();
 
-            // 4 esit sekme: Tumu | Genel | Parti | Whisper
+            // 4 esit WoW-tarzi sekme: Tumu | Genel | Parti | Whisper
             tabPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 30,
-                Padding = new Padding(4, 3, 4, 3),
-                BackColor = Color.FromArgb(18, 23, 35)
+                Height = 23,
+                Padding = new Padding(3, 1, 3, 2),
+                BackColor = Color.FromArgb(8, 9, 13)
             };
             this.Controls.Add(tabPanel);
             tabPanel.BringToFront();
@@ -361,7 +363,7 @@ namespace ForeverTranslateApp
                 Dock = DockStyle.Fill,
                 ColumnCount = 4,
                 RowCount = 1,
-                BackColor = Color.FromArgb(18, 23, 35),
+                BackColor = Color.FromArgb(8, 9, 13),
                 Margin = new Padding(0),
                 Padding = new Padding(0)
             };
@@ -388,30 +390,30 @@ namespace ForeverTranslateApp
                     Margin = new Padding(2, 0, 2, 0),
                     Padding = new Padding(0),
                     TextAlign = ContentAlignment.MiddleCenter,
-                    BackColor = Color.FromArgb(26, 33, 50),
-                    ForeColor = Color.FromArgb(200, 210, 228),
-                    Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                    BackColor = Color.FromArgb(10, 11, 16),
+                    ForeColor = Color.FromArgb(165, 160, 148),
+                    Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
                     Cursor = Cursors.Hand,
                     AutoSize = false
                 };
                 tb.Paint += delegate(object s, PaintEventArgs pe)
                 {
-                    Color bc = tabBorderColors.ContainsKey(key) ? tabBorderColors[key] : Color.FromArgb(50, 62, 86);
-                    using (Pen pen = new Pen(bc, 1))
-                        pe.Graphics.DrawRectangle(pen, 0, 0, tb.Width - 1, tb.Height - 1);
+                    Color bc = tabBorderColors.ContainsKey(key) ? tabBorderColors[key] : Color.FromArgb(40, 36, 28);
+                    using (Pen pen = new Pen(bc, key == activeTab ? 2 : 1))
+                        pe.Graphics.DrawLine(pen, 2, tb.Height - 1, tb.Width - 3, tb.Height - 1);
                 };
                 tb.Click += delegate { SelectTab(key); };
                 tabGrid.Controls.Add(tb, i, 0);
                 tabButtons[key] = tb;
-                tabBorderColors[key] = Color.FromArgb(50, 62, 86);
+                tabBorderColors[key] = Color.FromArgb(40, 36, 28);
             }
             UpdateTabStyles();
 
             rtb = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(13, 17, 26),
-                ForeColor = Color.FromArgb(238, 242, 250),
+                BackColor = Color.FromArgb(6, 7, 10),
+                ForeColor = Color.FromArgb(245, 246, 248),
                 BorderStyle = BorderStyle.None,
                 ReadOnly = true,
                 ScrollBars = RichTextBoxScrollBars.Vertical,
@@ -424,13 +426,13 @@ namespace ForeverTranslateApp
             lblGrip = new Label
             {
                 Text = "◢",
-                Font = new Font("Segoe UI", 11F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(240, 180, 41),
-                BackColor = Color.FromArgb(28, 36, 54),
+                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(115, 96, 56),
+                BackColor = Color.FromArgb(6, 7, 10),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(20, 20),
+                Size = new Size(18, 18),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
-                Location = new Point(this.ClientSize.Width - 21, this.ClientSize.Height - 21),
+                Location = new Point(this.ClientSize.Width - 19, this.ClientSize.Height - 19),
                 Cursor = Cursors.SizeNWSE,
                 Visible = true
             };
@@ -481,7 +483,10 @@ namespace ForeverTranslateApp
             };
             this.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(isLocked ? Color.FromArgb(65, 80, 110) : Color.FromArgb(240, 180, 41), 1))
+                Color borderCol = (!isLocked || isHovered)
+                    ? Color.FromArgb(215, 175, 65)
+                    : Color.FromArgb(88, 72, 44);
+                using (Pen p = new Pen(borderCol, 1))
                     e.Graphics.DrawRectangle(p, 0, 0, this.Width - 1, this.Height - 1);
             };
 
@@ -499,15 +504,43 @@ namespace ForeverTranslateApp
                 SendMessage(rtb.Handle, WM_VSCROLL, (IntPtr)(up ? SB_LINEUP : SB_LINEDOWN), IntPtr.Zero);
         }
 
+        public void SetBaseOpacity(double op)
+        {
+            baseOpacity = Math.Max(0.30, Math.Min(0.95, op));
+            UpdateHoverVisual();
+        }
+
+        private void UpdateHoverVisual()
+        {
+            double target = (!isLocked || isHovered || draggingMove || draggingResize)
+                ? Math.Min(0.92, baseOpacity + 0.24)
+                : baseOpacity;
+            if (Math.Abs(this.Opacity - target) > 0.01)
+                this.Opacity = target;
+            lblHdr.ForeColor = (!isLocked || isHovered)
+                ? Color.FromArgb(255, 209, 0)
+                : Color.FromArgb(172, 148, 92);
+            lblGrip.ForeColor = (!isLocked || isHovered)
+                ? Color.FromArgb(255, 209, 0)
+                : Color.FromArgb(95, 80, 48);
+        }
+
         private void UpdateSmartClickThrough()
         {
-            if (!this.IsHandleCreated || !this.Visible || !isLocked) return;
+            if (!this.IsHandleCreated || !this.Visible) return;
+            Point cur = Cursor.Position;
+            if (!isLocked)
+            {
+                UpdateHoverVisual();
+                return;
+            }
             if (draggingMove || draggingResize)
             {
                 if (isTransparentApplied) ApplyTransparentStyle(false);
+                isHovered = true;
+                UpdateHoverVisual();
                 return;
             }
-            Point cur = Cursor.Position;
             int interactiveBottom = headerPanel.Height + (tabPanel.Visible ? tabPanel.Height : 0) + 6;
             Rectangle topBarScreen = new Rectangle(this.Left, this.Top, this.Width, interactiveBottom);
             // Sag kenar kaydirma cubugu (26px) + sag alt boyut tutamaci her zaman aktif
@@ -517,6 +550,12 @@ namespace ForeverTranslateApp
             if (wantTransparent != isTransparentApplied)
             {
                 ApplyTransparentStyle(wantTransparent);
+            }
+            if (overInteractive != isHovered)
+            {
+                isHovered = overInteractive;
+                UpdateHoverVisual();
+                this.Invalidate();
             }
         }
 
@@ -634,21 +673,21 @@ namespace ForeverTranslateApp
                 b.Text = (unread > 0 && !active) ? (d[1] + " (" + unread + ")") : d[1];
                 if (active)
                 {
-                    b.BackColor = Color.FromArgb(42, 62, 96);
-                    b.ForeColor = Color.FromArgb(255, 215, 75);
-                    tabBorderColors[k] = Color.FromArgb(240, 185, 50);
+                    b.BackColor = Color.FromArgb(20, 18, 14);
+                    b.ForeColor = Color.FromArgb(255, 209, 0);
+                    tabBorderColors[k] = Color.FromArgb(255, 209, 0);
                 }
                 else if (unread > 0)
                 {
-                    b.BackColor = Color.FromArgb(30, 48, 40);
-                    b.ForeColor = Color.FromArgb(110, 245, 145);
-                    tabBorderColors[k] = Color.FromArgb(70, 190, 105);
+                    b.BackColor = Color.FromArgb(14, 24, 18);
+                    b.ForeColor = Color.FromArgb(100, 240, 130);
+                    tabBorderColors[k] = Color.FromArgb(70, 200, 105);
                 }
                 else
                 {
-                    b.BackColor = Color.FromArgb(24, 30, 46);
-                    b.ForeColor = Color.FromArgb(185, 198, 220);
-                    tabBorderColors[k] = Color.FromArgb(46, 56, 78);
+                    b.BackColor = Color.FromArgb(10, 11, 15);
+                    b.ForeColor = Color.FromArgb(165, 160, 148);
+                    tabBorderColors[k] = Color.FromArgb(42, 37, 28);
                 }
                 b.Invalidate();
             }
@@ -676,8 +715,8 @@ namespace ForeverTranslateApp
                 SetWindowLong(this.Handle, GWL_EXSTYLE, style);
                 SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             }
-            lblHdr.Text = "Canli Turkce Sohbet  (surukle: tasi)";
-            lblHdr.ForeColor = locked ? Color.FromArgb(190, 205, 228) : Color.FromArgb(255, 212, 65);
+            lblHdr.Text = locked ? "Turkce Sohbet" : "Turkce Sohbet  (Tasi / Boyutlandir)";
+            UpdateHoverVisual();
             lblGrip.Visible = !isCollapsed;
             btnCollapse.Visible = true;
             if (!locked) { this.BringToFront(); lblGrip.BringToFront(); }
@@ -941,7 +980,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.3.0";
+        private const string APP_VERSION = "2.3.1";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -954,6 +993,7 @@ namespace ForeverTranslateApp
         private CheckBox chkLiveOverlay;
         private CheckBox chkIncludeTrade;
         private CheckBox chkShowOriginal;
+        private ComboBox cmbOpacity;
         private Button btnLockOverlay;
         private TextBox txtLogPath;
 
@@ -1371,14 +1411,14 @@ namespace ForeverTranslateApp
             Color channelColor = Color.FromArgb(235, 238, 245);
             bool hiPrio = false;
 
-            if (ch == "PARTY") { tabGroup = "parti"; channelTag = "Parti"; channelColor = Color.FromArgb(110, 175, 255); hiPrio = true; }
-            else if (ch == "INSTANCE") { tabGroup = "parti"; channelTag = "Zindan"; channelColor = Color.FromArgb(255, 165, 65); hiPrio = true; }
-            else if (ch == "RAID") { tabGroup = "parti"; channelTag = "Raid"; channelColor = Color.FromArgb(255, 130, 50); hiPrio = true; }
-            else if (ch == "GUILD") { tabGroup = "parti"; channelTag = "Guild"; channelColor = Color.FromArgb(75, 235, 110); hiPrio = true; }
-            else if (ch == "WHISPER") { tabGroup = "whisper"; channelTag = "Whisper"; channelColor = Color.FromArgb(230, 135, 255); hiPrio = true; }
+            if (ch == "PARTY") { tabGroup = "parti"; channelTag = "Parti"; channelColor = Color.FromArgb(170, 171, 255); hiPrio = true; }
+            else if (ch == "INSTANCE") { tabGroup = "parti"; channelTag = "Zindan"; channelColor = Color.FromArgb(255, 127, 0); hiPrio = true; }
+            else if (ch == "RAID") { tabGroup = "parti"; channelTag = "Raid"; channelColor = Color.FromArgb(255, 105, 40); hiPrio = true; }
+            else if (ch == "GUILD") { tabGroup = "parti"; channelTag = "Guild"; channelColor = Color.FromArgb(64, 255, 64); hiPrio = true; }
+            else if (ch == "WHISPER") { tabGroup = "whisper"; channelTag = "Whisper"; channelColor = Color.FromArgb(255, 128, 255); hiPrio = true; }
             else if (ch == "WHISPER_OUT") return;
-            else if (ch == "YELL") { tabGroup = "genel"; channelTag = "Yell"; channelColor = Color.FromArgb(255, 95, 95); }
-            else if (ch == "SAY") { tabGroup = "genel"; channelTag = "Say"; channelColor = Color.FromArgb(235, 238, 245); }
+            else if (ch == "YELL") { tabGroup = "genel"; channelTag = "Yell"; channelColor = Color.FromArgb(255, 64, 64); }
+            else if (ch == "SAY") { tabGroup = "genel"; channelTag = "Say"; channelColor = Color.FromArgb(255, 255, 255); }
             else if (ch == "TRADE" || ch == "GENERAL" || ch == "LFG" || ch == "OTHER")
             {
                 if (!chkIncludeTrade.Checked) return;
@@ -1502,6 +1542,28 @@ namespace ForeverTranslateApp
             };
             chkShowOriginal.CheckedChanged += delegate { if (overlay != null) overlay.SetShowOriginal(chkShowOriginal.Checked); };
             card2.Controls.Add(chkShowOriginal);
+
+            Label lblOp = new Label { Text = "Saydamlik:", ForeColor = colMuted, Location = new Point(345, 38), AutoSize = true };
+            card2.Controls.Add(lblOp);
+
+            cmbOpacity = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Location = new Point(415, 34),
+                Width = 82,
+                BackColor = colInput,
+                ForeColor = colText
+            };
+            cmbOpacity.Items.AddRange(new object[] { "%45", "%60", "%75", "%90" });
+            cmbOpacity.SelectedIndex = 1; // %60 WoW-tarzi varsayilan
+            cmbOpacity.SelectedIndexChanged += delegate
+            {
+                double[] vals = new double[] { 0.45, 0.60, 0.75, 0.90 };
+                int idx = cmbOpacity.SelectedIndex;
+                if (overlay != null && idx >= 0 && idx < vals.Length) overlay.SetBaseOpacity(vals[idx]);
+                SaveOverlayBounds();
+            };
+            card2.Controls.Add(cmbOpacity);
 
             btnLockOverlay = new Button
             {
@@ -1675,6 +1737,8 @@ namespace ForeverTranslateApp
                     else if (kv[0] == "h" && int.TryParse(kv[1], out v) && v >= 90) overlay.Height = v;
                     else if (kv[0] == "hotkey" && int.TryParse(kv[1], out v) && v >= 0 && v < cmbHotkey.Items.Count)
                         cmbHotkey.SelectedIndex = v;
+                    else if (kv[0] == "opacity" && int.TryParse(kv[1], out v) && cmbOpacity != null && v >= 0 && v < cmbOpacity.Items.Count)
+                        cmbOpacity.SelectedIndex = v;
                 }
             }
             catch { }
@@ -1691,7 +1755,8 @@ namespace ForeverTranslateApp
                     "y=" + overlay.Top,
                     "w=" + overlay.Width,
                     "h=" + overlay.Height,
-                    "hotkey=" + cmbHotkey.SelectedIndex
+                    "hotkey=" + cmbHotkey.SelectedIndex,
+                    "opacity=" + (cmbOpacity != null ? cmbOpacity.SelectedIndex : 1)
                 };
                 File.WriteAllLines(cfgPath, lines);
             }
@@ -1702,6 +1767,7 @@ namespace ForeverTranslateApp
         {
             if (overlay == null) return;
             if (cmbHotkey != null && cmbHotkey.DroppedDown) return;
+            if (cmbOpacity != null && cmbOpacity.DroppedDown) return;
 
             IntPtr fg = GetForegroundWindow();
             bool fgChanged = (fg != lastForegroundHwnd);

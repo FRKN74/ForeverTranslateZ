@@ -3,6 +3,11 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.3.1] - 2026-12-13
+### Improved
+- **WoW-Native Translucent Chat Overlay:** Redesigned the live Turkish chat overlay with obsidian dark glass (`#06070A`), warm bronze/gold borders, slim WoW-style gold-underlined tabs, authentic Blizzard channel colors, and `60%` default resting opacity that smoothly brightens on hover.
+- **Configurable Opacity Setting:** Added a persistent `Saydamlık` (`%45 / %60 / %75 / %90`) selector in the main settings window.
+
 ## [2.3.0] - 2026-12-13
 ### Added & Improved
 - **High-Quality Offline Neural Models (`OPUS-MT tc-big`):** Upgraded `FTZ_OfflineEngine.exe` (v3) to prefer Helsinki-NLP `opus-mt-tc-big-en-tr` & `opus-mt-tc-big-tr-en` (`int8`, beam=4, hallucination & repetition guards, sentence splitting, ALL-CAPS normalization) with automatic fallback to Argos models.

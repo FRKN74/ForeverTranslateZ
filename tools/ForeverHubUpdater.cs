@@ -614,9 +614,8 @@ namespace ForeverHubUpdaterApp
             string modelsDir = Path.Combine(localDir, "models");
             Directory.CreateDirectory(modelsDir);
 
-            // 1. Standalone FTZ_OfflineEngine.exe (~25 MB, zero Python needed)
+            // 1. Standalone FTZ_OfflineEngine.exe (~43 MB, zero Python needed) - always update on install/update
             string engineDest = Path.Combine(localDir, "FTZ_OfflineEngine.exe");
-            if (!File.Exists(engineDest) || new FileInfo(engineDest).Length < 5000000)
             {
                 try
                 {
@@ -627,7 +626,7 @@ namespace ForeverHubUpdaterApp
                 }
                 catch { }
                 string engineUrl = "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/releases/latest/download/FTZ_OfflineEngine.exe";
-                SafeLog("Offline ceviri motoru indiriliyor (~25 MB, tek seferlik)...", colGold);
+                SafeLog("Offline ceviri motoru indiriliyor (~43 MB)...", colGold);
                 using (WebClient wc = new WebClient())
                 {
                     wc.Headers.Add("User-Agent", "ForeverHubUpdater/1.0");
@@ -636,7 +635,59 @@ namespace ForeverHubUpdaterApp
                 SafeLog("Offline motor hazir -> " + engineDest, colGreen);
             }
 
-            // 2. Open-source Argos EN<->TR models (~45 MB each, one-time download)
+            // 2. High-quality OPUS-MT tc-big EN<->TR models (from GitHub Releases, fallback to Argos)
+            string baseRel = "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/releases/latest/download/";
+            string[][] bigPairs = new string[][]
+            {
+                new string[] { "en_tr_big", baseRel + "FTZ_Models_en_tr_big.zip" },
+                new string[] { "tr_en_big", baseRel + "FTZ_Models_tr_en_big.zip" }
+            };
+            bool bigOk = true;
+            foreach (string[] pair in bigPairs)
+            {
+                string pairName = pair[0];
+                string modelUrl = pair[1];
+                string targetDir = Path.Combine(modelsDir, pairName);
+                if (File.Exists(Path.Combine(targetDir, "model.bin")) && File.Exists(Path.Combine(targetDir, "source.spm")))
+                    continue;
+
+                SafeLog("Yuksek kaliteli dil modeli indiriliyor (" + pairName + ", tek seferlik)...", colGold);
+                string tmpZip = Path.Combine(modelsDir, pairName + ".zip");
+                string tmpExt = Path.Combine(modelsDir, "_tmp_" + pairName);
+                try
+                {
+                    if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true);
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "ForeverHubUpdater/1.0");
+                        wc.DownloadFile(modelUrl, tmpZip);
+                    }
+                    ZipFile.ExtractToDirectory(tmpZip, tmpExt);
+                    string[] modelBins = Directory.GetFiles(tmpExt, "model.bin", SearchOption.AllDirectories);
+                    if (modelBins.Length > 0)
+                    {
+                        string pairRoot = Path.GetDirectoryName(modelBins[0]);
+                        if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                        CopyDirectory(pairRoot, targetDir);
+                        SafeLog("HD dil modeli hazir: " + pairName, colGreen);
+                    }
+                    else bigOk = false;
+                }
+                catch (Exception ex)
+                {
+                    bigOk = false;
+                    SafeLog("HD model indirilemedi (" + pairName + "): " + ex.Message, colGold);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                    try { if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true); } catch { }
+                }
+            }
+
+            if (bigOk) return;
+
+            // Fallback: Open-source Argos EN<->TR models (~45 MB each)
             string[][] modelPairs = new string[][]
             {
                 new string[] { "tr_en", "https://argos-net.com/v1/translate-tr_en-1_5.argosmodel" },

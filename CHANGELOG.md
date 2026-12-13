@@ -3,6 +3,15 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] - 2026-12-13
+### Added & Improved
+- **High-Quality Offline Neural Models (`OPUS-MT tc-big`):** Upgraded `FTZ_OfflineEngine.exe` (v3) to prefer Helsinki-NLP `opus-mt-tc-big-en-tr` & `opus-mt-tc-big-tr-en` (`int8`, beam=4, hallucination & repetition guards, sentence splitting, ALL-CAPS normalization) with automatic fallback to Argos models.
+- **Zone-Change Burst & Backlog Fix:** Disabled `WoWChatLog.txt` replay bursts whenever real-time `PixelBridge` is active (advances cursor silently), eliminating old-message floods and NPC/addon spam on loading screens.
+- **Priority Bounded Translation Queue:** Replaced unbounded `ThreadPool` fan-out with a single bounded priority worker (`Parti`/`Raid`/`Guild`/`Whisper` high priority, `Say`/`Yell`/public low priority) so chat never stalls or replays backlogs.
+- **Addon Bridge Hardening (`Bridge.lua` & `Core.lua`):** Added high/low priority queues, filtered out own messages, addon spam (`[APR]`, `Questie`, `DBM`, `Map Pin Location`, `{rt1}`, `|A:...|a`), and added `/ftr test` for instant bridge verification.
+- **Expanded WoW Jargon & Noise Filtering:** Added extensive WoW acronym expansion (`oom`, `lfg`, `lfm`, `lfw`, `brb`, `omw`, `gtg`, `sry`, `ty`, `np`, `ofc`, `idk`, `rdy`, `inv`, `rez`, `mb`, etc.) and skipped non-translatable noise (`haha`, `lol`, `ggs`, etc.).
+- **Hub Updater & CI Pipeline:** `ForeverHub_Updater.exe` and `.github/workflows/release.yml` now build, package, and auto-download `FTZ_Models_en_tr_big.zip` and `FTZ_Models_tr_en_big.zip` directly from GitHub Releases.
+
 ## [2.2.1] - 2026-12-13
 ### Fixed
 - Eliminated continuous chat overlay flicker/refresh by replacing per-message `rtb.Clear()` + `Redraw()` after 60 lines with `WM_SETREDRAW`-guarded updates and batched trimming (trim at 140 → 100 entries).

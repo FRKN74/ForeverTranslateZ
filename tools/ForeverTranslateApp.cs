@@ -941,7 +941,7 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.2.1";
+        private const string APP_VERSION = "2.3.0";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -965,12 +965,28 @@ namespace ForeverTranslateApp
         private LiveOverlayForm overlay;
         private bool overlayLocked = true;
         private PixelBridgeWatcher pixelBridge;
+        private volatile bool bridgeConnected = false;
         private OfflineEngineClient offlineEngine;
         private System.Windows.Forms.Timer chatLogTimer;
         private System.Windows.Forms.Timer focusTimer;
         private IntPtr lastForegroundHwnd = IntPtr.Zero;
         private long lastLogPos = -1;
         private string trackedLogPath = "";
+
+        private class ChatJob
+        {
+            public string TabGroup;
+            public string ChannelTag;
+            public Color ChannelColor;
+            public string Sender;
+            public string Message;
+        }
+        private readonly object jobQueueLock = new object();
+        private readonly Queue<ChatJob> hiJobQueue = new Queue<ChatJob>();
+        private readonly Queue<ChatJob> loJobQueue = new Queue<ChatJob>();
+        private readonly AutoResetEvent jobSignal = new AutoResetEvent(false);
+        private volatile bool workerRunning = true;
+        private Thread translateWorker;
         private readonly Dictionary<string, DateTime> seenMessages = new Dictionary<string, DateTime>();
         private readonly object dedupLock = new object();
         private readonly Dictionary<string, string> trCache = new Dictionary<string, string>();
@@ -1027,6 +1043,7 @@ namespace ForeverTranslateApp
             UpdateOverlayVisibility();
             offlineEngine = new OfflineEngineClient(delegate(string m) { SafeLog(m, colCyan); });
             offlineEngine.PrewarmAsync();
+            StartTranslateWorker();
             CheckForUpdatesAsync(false);
         }
 
@@ -1210,8 +1227,103 @@ namespace ForeverTranslateApp
             pixelBridge.Start();
         }
 
+        private void StartTranslateWorker()
+        {
+            translateWorker = new Thread(TranslateWorkerLoop) { IsBackground = true, Name = "FTZ_TranslateWorker" };
+            translateWorker.Start();
+        }
+
+        private void EnqueueChatJob(string tabGroup, string channelTag, Color channelColor, string sender, string message, bool highPriority)
+        {
+            lock (jobQueueLock)
+            {
+                if (highPriority)
+                {
+                    while (hiJobQueue.Count >= 30) hiJobQueue.Dequeue();
+                    hiJobQueue.Enqueue(new ChatJob { TabGroup = tabGroup, ChannelTag = channelTag, ChannelColor = channelColor, Sender = sender, Message = message });
+                }
+                else
+                {
+                    while (loJobQueue.Count >= 12) loJobQueue.Dequeue();
+                    loJobQueue.Enqueue(new ChatJob { TabGroup = tabGroup, ChannelTag = channelTag, ChannelColor = channelColor, Sender = sender, Message = message });
+                }
+            }
+            jobSignal.Set();
+        }
+
+        private void TranslateWorkerLoop()
+        {
+            while (workerRunning)
+            {
+                ChatJob job = null;
+                lock (jobQueueLock)
+                {
+                    if (hiJobQueue.Count > 0) job = hiJobQueue.Dequeue();
+                    else if (loJobQueue.Count > 0) job = loJobQueue.Dequeue();
+                }
+                if (job == null)
+                {
+                    jobSignal.WaitOne(250);
+                    continue;
+                }
+                try
+                {
+                    string displayMsg = job.Message;
+                    string origForSub = "";
+                    if (!ShouldSkipTranslation(job.Message))
+                    {
+                        string detectedLang;
+                        string tr = TranslateText(job.Message, "auto", "tr", out detectedLang);
+                        bool sameOrTr = string.IsNullOrWhiteSpace(tr)
+                            || string.Equals(detectedLang, "tr", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(tr.Trim(), job.Message.Trim(), StringComparison.OrdinalIgnoreCase);
+                        if (!sameOrTr)
+                        {
+                            displayMsg = tr.Trim();
+                            origForSub = job.Message;
+                        }
+                    }
+
+                    ChatJob cap = job;
+                    string capDisp = displayMsg, capOrig = origForSub;
+                    if (this.IsHandleCreated)
+                    {
+                        this.BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (overlay != null && chkLiveOverlay.Checked)
+                                overlay.AddMessage(cap.TabGroup, cap.ChannelTag, cap.ChannelColor, cap.Sender, capOrig, capDisp);
+                            Log("[" + cap.ChannelTag + "] " + cap.Sender + ": " + capDisp, Color.FromArgb(120, 210, 255));
+                        });
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static bool IsAddonOrNpcSpam(string msg)
+        {
+            if (string.IsNullOrWhiteSpace(msg)) return true;
+            if (Regex.IsMatch(msg, @"^(\[APR\]|Questie\b|\[Questie|\[DBM|DBM\b|\[BigWigs|\[RCLC|\[Details|\[WIM|\[Auctionator|\[FTZ|\[QGZ|\[Orcish\]|\[Darnassian\]|\[Thalassian\]|\[Zandali\]|\[Taurahe\]|\[Gutterspeak\])", RegexOptions.IgnoreCase))
+                return true;
+            if (msg.IndexOf("Map Pin Location", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        private static bool ShouldSkipTranslation(string msg)
+        {
+            if (string.IsNullOrWhiteSpace(msg)) return true;
+            string s = msg.Trim();
+            if (!Regex.IsMatch(s, @"[a-zA-ZçğıİöşüÇĞÖŞÜ]")) return true;
+            if (s.Length <= 2 && !Regex.IsMatch(s, @"^(ty|np|ok|gg|mb|wb|gz|hi|no)$", RegexOptions.IgnoreCase)) return true;
+            if (Regex.IsMatch(s, @"^(haha+|hehe+|hihi+|lol+|lmao+|rofl+|kek+|xd+|gg+s?|ok+|okay|kk+|x(\s+x)*|a{3,}|e{3,}|o{3,}|u{3,}|[?!.,;:)\-(]+)$", RegexOptions.IgnoreCase))
+                return true;
+            return false;
+        }
+
         private void OnPixelBridgeMessage(byte pktType, string payload)
         {
+            bridgeConnected = true;
+
             if (pktType == 3)
             {
                 string addonVer = payload.StartsWith("FTZ/") ? payload.Substring(4).Trim() : (payload.StartsWith("FT/") ? payload.Substring(3).Trim() : payload.Trim());
@@ -1232,25 +1344,39 @@ namespace ForeverTranslateApp
                 }
                 return;
             }
+            if (pktType == 4)
+            {
+                SafeLog("Kopru testi OK (" + payload + ")", colGreen);
+                if (this.IsHandleCreated)
+                {
+                    this.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (overlay != null)
+                            overlay.AddMessage("genel", "Bilgi", Color.FromArgb(140, 220, 160), "Sistem", "", "Kopru testi basarili (" + payload + ")");
+                    });
+                }
+                return;
+            }
             if (pktType != 1 || string.IsNullOrWhiteSpace(payload)) return;
 
             string[] parts = payload.Split(new char[] { '|' }, 3);
             if (parts.Length != 3) return;
             string ch = parts[0].ToUpperInvariant();
             string sender = parts[1].Trim();
-            string message = parts[2].Trim();
-            if (string.IsNullOrWhiteSpace(message)) return;
+            string message = CleanWowLinks(parts[2].Trim());
+            if (string.IsNullOrWhiteSpace(message) || IsAddonOrNpcSpam(message)) return;
 
             string tabGroup = "genel";
             string channelTag = ch;
             Color channelColor = Color.FromArgb(235, 238, 245);
+            bool hiPrio = false;
 
-            if (ch == "PARTY") { tabGroup = "parti"; channelTag = "Parti"; channelColor = Color.FromArgb(110, 175, 255); }
-            else if (ch == "INSTANCE") { tabGroup = "parti"; channelTag = "Zindan"; channelColor = Color.FromArgb(255, 165, 65); }
-            else if (ch == "RAID") { tabGroup = "parti"; channelTag = "Raid"; channelColor = Color.FromArgb(255, 130, 50); }
-            else if (ch == "GUILD") { tabGroup = "parti"; channelTag = "Guild"; channelColor = Color.FromArgb(75, 235, 110); }
-            else if (ch == "WHISPER") { tabGroup = "whisper"; channelTag = "Whisper"; channelColor = Color.FromArgb(230, 135, 255); }
-            else if (ch == "WHISPER_OUT") { tabGroup = "whisper"; channelTag = "Whisper->"; channelColor = Color.FromArgb(205, 160, 255); }
+            if (ch == "PARTY") { tabGroup = "parti"; channelTag = "Parti"; channelColor = Color.FromArgb(110, 175, 255); hiPrio = true; }
+            else if (ch == "INSTANCE") { tabGroup = "parti"; channelTag = "Zindan"; channelColor = Color.FromArgb(255, 165, 65); hiPrio = true; }
+            else if (ch == "RAID") { tabGroup = "parti"; channelTag = "Raid"; channelColor = Color.FromArgb(255, 130, 50); hiPrio = true; }
+            else if (ch == "GUILD") { tabGroup = "parti"; channelTag = "Guild"; channelColor = Color.FromArgb(75, 235, 110); hiPrio = true; }
+            else if (ch == "WHISPER") { tabGroup = "whisper"; channelTag = "Whisper"; channelColor = Color.FromArgb(230, 135, 255); hiPrio = true; }
+            else if (ch == "WHISPER_OUT") return;
             else if (ch == "YELL") { tabGroup = "genel"; channelTag = "Yell"; channelColor = Color.FromArgb(255, 95, 95); }
             else if (ch == "SAY") { tabGroup = "genel"; channelTag = "Say"; channelColor = Color.FromArgb(235, 238, 245); }
             else if (ch == "TRADE" || ch == "GENERAL" || ch == "LFG" || ch == "OTHER")
@@ -1262,30 +1388,7 @@ namespace ForeverTranslateApp
             }
 
             if (!TryMarkMessageSeen(sender, message)) return;
-
-            string capGroup = tabGroup, capTag = channelTag, capSender = sender, capMsg = message;
-            Color capColor = channelColor;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string detectedLang;
-                string tr = TranslateText(capMsg, "auto", "tr", out detectedLang);
-                bool sameOrTr = string.IsNullOrWhiteSpace(tr)
-                    || string.Equals(detectedLang, "tr", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(tr.Trim(), capMsg.Trim(), StringComparison.OrdinalIgnoreCase);
-
-                string displayMsg = sameOrTr ? capMsg : tr.Trim();
-                string origForSub = sameOrTr ? "" : capMsg;
-
-                if (this.IsHandleCreated)
-                {
-                    this.BeginInvoke((MethodInvoker)delegate
-                    {
-                        if (overlay != null && chkLiveOverlay.Checked)
-                            overlay.AddMessage(capGroup, capTag, capColor, capSender, origForSub, displayMsg);
-                        Log("[" + capTag + "] " + capSender + ": " + displayMsg, Color.FromArgb(120, 210, 255));
-                    });
-                }
-            });
+            EnqueueChatJob(tabGroup, channelTag, channelColor, sender, message, hiPrio);
         }
 
         private void BuildUI()
@@ -1666,6 +1769,16 @@ namespace ForeverTranslateApp
                     }
                     if (len == lastLogPos) return;
 
+                    // When real-time PixelBridge is active, NEVER dump WoWChatLog.txt zone-change bursts!
+                    // Just advance the cursor so old buffered/NPC/addon lines never replay.
+                    if (bridgeConnected)
+                    {
+                        lastLogPos = len;
+                        return;
+                    }
+
+                    // Fallback mode (only if addon bridge is not running): cap burst to newest 8 lines
+                    List<string> batch = new List<string>();
                     fs.Seek(lastLogPos, SeekOrigin.Begin);
                     using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                     {
@@ -1673,11 +1786,13 @@ namespace ForeverTranslateApp
                         while ((ln = sr.ReadLine()) != null)
                         {
                             ln = ln.Replace("\0", "").Trim();
-                            if (!string.IsNullOrEmpty(ln))
-                                ProcessChatLogLine(ln);
+                            if (!string.IsNullOrEmpty(ln)) batch.Add(ln);
                         }
                     }
                     lastLogPos = fs.Position;
+                    int startIdx = Math.Max(0, batch.Count - 8);
+                    for (int i = startIdx; i < batch.Count; i++)
+                        ProcessChatLogLine(batch[i]);
                 }
             }
             catch { }
@@ -1709,7 +1824,7 @@ namespace ForeverTranslateApp
                     trackedLogPath = path;
                 }
                 int added = 0;
-                int startIdx = Math.Max(0, tailLines.Count - 20);
+                int startIdx = Math.Max(0, tailLines.Count - 10);
                 for (int i = startIdx; i < tailLines.Count; i++)
                 {
                     if (ProcessChatLogLine(tailLines[i]))
@@ -1726,7 +1841,12 @@ namespace ForeverTranslateApp
             s = Regex.Replace(s, @"\|c[0-9a-fA-F]{8}\|H[^|]+\|h(.*?)\|h\|r", "$1");
             s = Regex.Replace(s, @"\|H[^|]+\|h(.*?)\|h", "$1");
             s = Regex.Replace(s, @"\|c[0-9a-fA-F]{8}", "");
+            s = Regex.Replace(s, @"\|A:[^|]+\|a", "");
+            s = Regex.Replace(s, @"\|T[^|]+\|t", "");
+            s = Regex.Replace(s, @"\|K[^|]+\|k", "");
+            s = Regex.Replace(s, @"\{rt\d\}", "", RegexOptions.IgnoreCase);
             s = s.Replace("|r", "");
+            s = Regex.Replace(s, @"\s{2,}", " ");
             return s.Trim();
         }
 
@@ -1785,34 +1905,12 @@ namespace ForeverTranslateApp
                 else return false;
             }
 
-            string cleanMsg = message.Trim();
-            if (string.IsNullOrWhiteSpace(cleanMsg)) return false;
+            string cleanMsg = CleanWowLinks(message);
+            if (string.IsNullOrWhiteSpace(cleanMsg) || IsAddonOrNpcSpam(cleanMsg)) return false;
             if (!TryMarkMessageSeen(sender, cleanMsg)) return false;
 
-            string capGroup = tabGroup, capTag = channelTag, capSender = sender, capMsg = cleanMsg;
-            Color capColor = channelColor;
-
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string detectedLang;
-                string tr = TranslateText(capMsg, "auto", "tr", out detectedLang);
-                bool sameOrTr = string.IsNullOrWhiteSpace(tr)
-                    || string.Equals(detectedLang, "tr", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(tr.Trim(), capMsg.Trim(), StringComparison.OrdinalIgnoreCase);
-
-                string displayMsg = sameOrTr ? capMsg : tr.Trim();
-                string origForSub = sameOrTr ? "" : capMsg;
-
-                if (this.IsHandleCreated)
-                {
-                    this.BeginInvoke((MethodInvoker)delegate
-                    {
-                        if (overlay != null && chkLiveOverlay.Checked)
-                            overlay.AddMessage(capGroup, capTag, capColor, capSender, origForSub, displayMsg);
-                        Log("[" + capTag + "] " + capSender + ": " + displayMsg, Color.FromArgb(120, 210, 255));
-                    });
-                }
-            });
+            bool hiPrio = (tabGroup == "parti" || tabGroup == "whisper");
+            EnqueueChatJob(tabGroup, channelTag, channelColor, sender, cleanMsg, hiPrio);
             return true;
         }
 
@@ -1881,6 +1979,8 @@ namespace ForeverTranslateApp
             }
             SaveOverlayBounds();
             OnCloseCleanupHotkeys();
+            workerRunning = false;
+            try { jobSignal.Set(); } catch { }
             if (offlineEngine != null) offlineEngine.Dispose();
             if (pixelBridge != null) pixelBridge.Stop();
             if (focusTimer != null) focusTimer.Stop();
@@ -2102,12 +2202,33 @@ namespace ForeverTranslateApp
                 text = Regex.Replace(text, @"\boom\b", "out of mana", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\blfg\b", "looking for group", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\blfm\b", "looking for more", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\blfw\b", "looking for work", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\blf\b", "looking for", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\bbrb\b", "be right back", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\bomw\b", "on my way", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\bwts\b", "want to sell", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\bwtb\b", "want to buy", RegexOptions.IgnoreCase);
-                text = Regex.Replace(text, @"\bty\b", "thank you", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\btyvm\b", "thank you very much", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\b(ty|thx|tysm)\b", "thank you", RegexOptions.IgnoreCase);
                 text = Regex.Replace(text, @"\bnp\b", "no problem", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bnvm\b", "never mind", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\b(sry|srry|sri)\b", "sorry", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\b(gtg|g2g)\b", "got to go", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\b(pls|plz)\b", "please", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\binv\b", "invite", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\brdy\b", "ready", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bofc\b", "of course", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bidk\b", "I do not know", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bmb\b", "my bad", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\batm\b", "at the moment", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\brn\b", "right now", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bsec\b", "second", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bgrp\b", "group", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\b(rez|res)\b", "resurrect", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bu\b", "you", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\br\b", "are", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bı\s+m\b", "I am", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, @"\bim\b", "I am", RegexOptions.IgnoreCase);
             }
             return text;
         }
@@ -2524,7 +2645,8 @@ namespace ForeverTranslateApp
                 if (!string.IsNullOrEmpty(readyLine) && readyLine.IndexOf("\"ready\": true", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     ready = true;
-                    if (logFn != null) logFn("Offline ceviri motoru hazir (0 kota, %100 yerel).");
+                    string mode = readyLine.IndexOf("\"big\"", StringComparison.OrdinalIgnoreCase) >= 0 ? "HD tc-big" : "Argos";
+                    if (logFn != null) logFn("Offline ceviri motoru hazir (" + mode + ", 0 kota, %100 yerel).");
                     return true;
                 }
             }

@@ -6,7 +6,7 @@
 local addonName, NS = ...
 
 NS.ADDON_NAME = addonName
-NS.VERSION = "2.2.1"
+NS.VERSION = "2.3.0"
 NS.PREFIX = "|cff00d4ff[FTZ]|r "
 
 NS.DEFAULTS = {
@@ -83,11 +83,13 @@ frame:SetScript("OnEvent", function(_, event, arg1)
                     LoggingChat(NS.db.autoChatLog and 1 or 0)
                 end
                 NS:Print("Otomatik /chatlog: " .. (NS.db.autoChatLog and "|cff00ff00ACIK|r" or "|cffff4444KAPALI|r"))
+            elseif cmd == "test" then
+                if NS.Bridge and NS.Bridge.SendTest then NS.Bridge:SendTest() end
             elseif cmd == "version" then
                 local v, _, _, toc = GetBuildInfo()
                 NS:Print(string.format("ForeverTranslateZ v%s (Istemci %s / TOC %s)", NS.VERSION, tostring(v), tostring(toc)))
             else
-                NS:Print("v" .. NS.VERSION .. " — /ftr toggle ([TR] linki ac/kapa) | /ftr chatlog (otomatik log) | /ftr version")
+                NS:Print("v" .. NS.VERSION .. " — /ftr test (kopru testi) | /ftr toggle ([TR] linki) | /ftr chatlog | /ftr version")
             end
         end
 

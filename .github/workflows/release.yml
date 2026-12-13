@@ -26,6 +26,16 @@ jobs:
           python -m pip install ctranslate2 sentencepiece pyinstaller
           python -m PyInstaller --noconfirm --clean --onefile --console --name "FTZ_OfflineEngine" --distpath "." tools/ftz_offline_engine.py
 
+      - name: Convert and package high-quality OPUS-MT tc-big EN<->TR models
+        shell: pwsh
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install "transformers<5" sacremoses huggingface_hub
+          $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
+          python tools/convert_models.py models_out
+          Compress-Archive -Path "models_out\en_tr_big" -DestinationPath "FTZ_Models_en_tr_big.zip" -Force
+          Compress-Archive -Path "models_out\tr_en_big" -DestinationPath "FTZ_Models_tr_en_big.zip" -Force
+
       - name: Compile ForeverTranslateZ.exe and ForeverHub_Updater.exe
         shell: pwsh
         run: .\tools\build.ps1
@@ -46,4 +56,6 @@ jobs:
             ForeverTranslateZ.exe
             ForeverHub_Updater.exe
             FTZ_OfflineEngine.exe
+            FTZ_Models_en_tr_big.zip
+            FTZ_Models_tr_en_big.zip
           generate_release_notes: true

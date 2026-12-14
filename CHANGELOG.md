@@ -3,6 +3,13 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.3.4] - 2026-12-14
+### Fixed & Added
+- **Fixed Turkish/Unicode Windows Username Crash (`FTZ_OfflineEngine.exe` v4):** Fixed `SentencePieceProcessor` and `CTranslate2` C++ ANSI path crashes on Windows accounts with non-ASCII characters (e.g. `Çağrı`, `Ömer`, `Şahin`, `İbrahim`) by loading SentencePiece from Unicode byte streams in RAM and loading CTranslate2 via `SetCurrentDirectoryW` + `"."` relative ASCII paths.
+- **Bundled VC++ 2022 Runtime DLLs:** Embedded `msvcp140*.dll`, `vcruntime140*.dll`, `vcomp140.dll`, and `concrt140.dll` inside `FTZ_OfflineEngine.exe` so fresh PCs need zero redistributable installs.
+- **8-Step System Diagnostics & Auto-Repair Modal (`Sistem Kontrol`):** Added an interactive step-by-step health check modal (`Sistem Kontrol` header button + tray menu + in-game `/ftr kontrol`) with live `stderr` error capture, one-click `Otomatik Onar`, and one-click `Raporu Kopyala`.
+- **Automatic Engine v3 → v4 Self-Upgrade:** Automatically upgrades older `FTZ_OfflineEngine.exe` builds to v4 on startup.
+
 ## [2.3.3] - 2026-12-14
 ### Fixed
 - **Eliminated `.NET Framework` Unhandled Exception on Update:** Wrapped directory creation, cross-thread UI reads, and `SafeUI` callbacks in `ForeverHub_Updater.exe` and `ForeverTranslateZ.exe` with thread-safe guards, explicit `UnauthorizedAccessException` handling for `Program Files (x86)`, and global `Application.ThreadException` / `AppDomain.UnhandledException` handlers.

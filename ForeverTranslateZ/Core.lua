@@ -6,7 +6,7 @@
 local addonName, NS = ...
 
 NS.ADDON_NAME = addonName
-NS.VERSION = "2.3.3"
+NS.VERSION = "2.3.4"
 NS.PREFIX = "|cff00d4ff[FTZ]|r "
 
 NS.DEFAULTS = {
@@ -85,11 +85,22 @@ frame:SetScript("OnEvent", function(_, event, arg1)
                 NS:Print("Otomatik /chatlog: " .. (NS.db.autoChatLog and "|cff00ff00ACIK|r" or "|cffff4444KAPALI|r"))
             elseif cmd == "test" then
                 if NS.Bridge and NS.Bridge.SendTest then NS.Bridge:SendTest() end
+            elseif cmd == "diag" or cmd == "kontrol" then
+                local v, build, _, toc = GetBuildInfo()
+                local pw, ph = 0, 0
+                if type(GetPhysicalScreenSize) == "function" then pw, ph = GetPhysicalScreenSize() end
+                local bf = _G["ForeverTranslateZBridgeFrame"]
+                local logOn = (type(LoggingChat) == "function" and LoggingChat()) and true or false
+                NS:Print("=== Sistem Kontrolu (v" .. NS.VERSION .. ") ===")
+                NS:Print("1. Istemci: " .. tostring(v) .. " (" .. tostring(build) .. ", TOC " .. tostring(toc) .. ") Ekran: " .. tostring(pw) .. "x" .. tostring(ph))
+                NS:Print("2. Canli Kopru Frame: " .. (bf and "|cff00ff00HAZIR|r" or "|cffff4444YOK (/reload atin)|r"))
+                NS:Print("3. Otomatik /chatlog: " .. (logOn and "|cff00ff00AKTIF|r" or "|cffffaa00KAPALI|r") .. " | [TR] Linki: " .. ((NS.db and NS.db.showChatTrLink) and "|cff00ff00AKTIF|r" or "|cffffaa00KAPALI|r"))
+                if NS.Bridge and NS.Bridge.SendTest then NS.Bridge:SendTest() end
             elseif cmd == "version" then
                 local v, _, _, toc = GetBuildInfo()
                 NS:Print(string.format("ForeverTranslateZ v%s (Istemci %s / TOC %s)", NS.VERSION, tostring(v), tostring(toc)))
             else
-                NS:Print("v" .. NS.VERSION .. " — /ftr test (kopru testi) | /ftr toggle ([TR] linki) | /ftr chatlog | /ftr version")
+                NS:Print("v" .. NS.VERSION .. " — /ftr kontrol (tanilama) | /ftr test | /ftr toggle | /ftr chatlog")
             end
         end
 

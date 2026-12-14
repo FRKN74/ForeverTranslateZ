@@ -1,14 +1,8 @@
-"""FTZ_OfflineEngine v3 — Standalone 100% offline EN <-> TR neural translator.
+"""FTZ_OfflineEngine v4 — Standalone 100% offline EN <-> TR neural translator.
 
 Zero internet, zero quota, zero API key (CPU int8 via CTranslate2).
-Talks to ForeverTranslateZ.exe over UTF-8 JSON lines on stdin/stdout.
-
-Request : {"id": 1, "src": "en", "tgt": "tr", "texts": ["...", "..."]}   (or "text": "...")
-Response: {"id": 1, "texts": ["...", "..."]}                               (or "text": "...")
-
-Model folders (under %LOCALAPPDATA%\\ForeverTranslateZ\\models), preferred first:
-    en_tr_big / tr_en_big : Helsinki-NLP OPUS-MT tc-big (Marian, source.spm + target.spm)
-    en_tr     / tr_en     : Argos Translate packages (model/ + sentencepiece.model)
+100% Unicode/Turkish Windows username safe (loads SentencePiece from bytes in RAM
+and loads CTranslate2 via SetCurrentDirectoryW + "." relative ASCII path).
 """
 
 from __future__ import annotations
@@ -17,12 +11,19 @@ import json
 import os
 import re
 import sys
+import traceback
 from pathlib import Path
 
-import ctranslate2
-import sentencepiece as spm
+ENGINE_VERSION = 4
 
-ENGINE_VERSION = 3
+try:
+    import ctranslate2
+    import sentencepiece as spm
+    _IMPORT_ERROR = None
+except Exception as _imp_exc:
+    ctranslate2 = None  # type: ignore[assignment]
+    spm = None  # type: ignore[assignment]
+    _IMPORT_ERROR = f"{type(_imp_exc).__name__}: {_imp_exc}"
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=\S)")
 _REPEAT_WORDS = re.compile(r"\b(\w+)(?:[\s,]+\1\b){3,}", re.IGNORECASE | re.UNICODE)
@@ -46,12 +47,34 @@ def _threads() -> int:
     return 4 if cores >= 8 else 2
 
 
+def _load_spm_unicode_safe(sp_path: Path):
+    """Load SentencePiece model via Python Unicode bytes to avoid C++ ANSI path failure on Turkish usernames."""
+    proc = spm.SentencePieceProcessor()
+    proc.LoadFromSerializedProto(sp_path.read_bytes())
+    return proc
+
+
+def _load_ct2_unicode_safe(model_dir: Path):
+    """Load CTranslate2 via SetCurrentDirectoryW + '.' so C++ ifstream never sees non-ASCII path chars."""
+    prev_cwd = os.getcwd()
+    try:
+        os.chdir(model_dir)
+        return ctranslate2.Translator(
+            ".", device="cpu", compute_type="int8", intra_threads=_threads(), inter_threads=1
+        )
+    finally:
+        try:
+            os.chdir(prev_cwd)
+        except Exception:
+            pass
+
+
 class MarianPair:
     kind = "big"
 
     def __init__(self, folder: Path) -> None:
-        self.sp_src = spm.SentencePieceProcessor(model_file=str(folder / "source.spm"))
-        self.sp_tgt = spm.SentencePieceProcessor(model_file=str(folder / "target.spm"))
+        self.sp_src = _load_spm_unicode_safe(folder / "source.spm")
+        self.sp_tgt = _load_spm_unicode_safe(folder / "target.spm")
         self.prefix: list[str] = []
         meta = folder / "ftz_model.json"
         if meta.exists():
@@ -61,9 +84,7 @@ class MarianPair:
                     self.prefix = [tok]
             except Exception:
                 pass
-        self.translator = ctranslate2.Translator(
-            str(folder), device="cpu", compute_type="int8", intra_threads=_threads(), inter_threads=1
-        )
+        self.translator = _load_ct2_unicode_safe(folder)
 
     def translate(self, sentences: list[str]) -> list[str]:
         batch = [self.prefix + self.sp_src.encode(s, out_type=str) + ["</s>"] for s in sentences]
@@ -85,10 +106,8 @@ class ArgosPair:
         sp_path = folder / "sentencepiece.model"
         if not sp_path.exists():
             sp_path = folder / "bpe.model"
-        self.sp = spm.SentencePieceProcessor(model_file=str(sp_path))
-        self.translator = ctranslate2.Translator(
-            str(folder / "model"), device="cpu", compute_type="int8", intra_threads=_threads(), inter_threads=1
-        )
+        self.sp = _load_spm_unicode_safe(sp_path)
+        self.translator = _load_ct2_unicode_safe(folder / "model")
 
     def translate(self, sentences: list[str]) -> list[str]:
         batch = [self.sp.encode(s, out_type=str) for s in sentences]
@@ -99,15 +118,21 @@ class ArgosPair:
         return [self.sp.decode(r.hypotheses[0]).strip() for r in results]
 
 
-def _load_pair(src: str, tgt: str):
+def _load_pair(src: str, tgt: str, errors: list[str]):
     for root in _models_roots():
         big = root / f"{src}_{tgt}_big"
         if (big / "model.bin").exists() and (big / "source.spm").exists():
-            return MarianPair(big), root
+            try:
+                return MarianPair(big), root
+            except Exception as exc:
+                errors.append(f"{src}_{tgt}_big: {type(exc).__name__}: {exc}")
     for root in _models_roots():
         small = root / f"{src}_{tgt}"
         if (small / "model" / "model.bin").exists():
-            return ArgosPair(small), root
+            try:
+                return ArgosPair(small), root
+            except Exception as exc:
+                errors.append(f"{src}_{tgt}: {type(exc).__name__}: {exc}")
     return None, None
 
 
@@ -125,7 +150,6 @@ def _clean_output(src: str, out: str) -> str:
     out = re.sub(r"\s{2,}", " ", out).strip()
     if not out:
         return src
-    # Hallucination guard: output wildly longer than input -> keep source
     if len(out) > max(40, len(src) * 3):
         return src
     return out
@@ -134,9 +158,10 @@ def _clean_output(src: str, out: str) -> str:
 class Engine:
     def __init__(self) -> None:
         self.pairs: dict[tuple[str, str], object] = {}
+        self.load_errors: list[str] = []
         self.root = None
         for key in (("tr", "en"), ("en", "tr")):
-            pair, root = _load_pair(*key)
+            pair, root = _load_pair(*key, self.load_errors)
             if pair is not None:
                 self.pairs[key] = pair
                 self.root = self.root or root
@@ -146,7 +171,6 @@ class Engine:
         if pair is None:
             return [None] * len(texts)
 
-        # Flatten every message into sentences, translate in one batch, then re-join.
         flat: list[str] = []
         owners: list[tuple[int, bool]] = []
         for idx, raw in enumerate(texts):
@@ -183,12 +207,37 @@ def main() -> None:
     try:
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
 
-    engine = Engine()
+    if _IMPORT_ERROR is not None:
+        msg = json.dumps({"ready": False, "engine": ENGINE_VERSION, "error": _IMPORT_ERROR}, ensure_ascii=False)
+        print(msg, flush=True)
+        sys.stderr.write(_IMPORT_ERROR + "\n")
+        sys.stderr.flush()
+        return
+
+    try:
+        engine = Engine()
+    except Exception as exc:
+        err_str = f"{type(exc).__name__}: {exc}"
+        print(json.dumps({"ready": False, "engine": ENGINE_VERSION, "error": err_str}, ensure_ascii=False), flush=True)
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        return
+
     kinds = {f"{a}_{b}": getattr(p, "kind", "?") for (a, b), p in engine.pairs.items()}
-    print(json.dumps({"ready": True, "engine": ENGINE_VERSION, "pairs": kinds, "root": str(engine.root)}), flush=True)
+    ready_payload = {
+        "ready": len(kinds) > 0,
+        "engine": ENGINE_VERSION,
+        "pairs": kinds,
+        "root": str(engine.root) if engine.root else None,
+        "errors": engine.load_errors,
+    }
+    print(json.dumps(ready_payload, ensure_ascii=False), flush=True)
+    if not kinds:
+        return
 
     for raw_line in sys.stdin:
         line = raw_line.strip().lstrip("\ufeff")
@@ -198,6 +247,9 @@ def main() -> None:
         try:
             req = json.loads(line)
             req_id = req.get("id")
+            if req.get("ping"):
+                print(json.dumps({"id": req_id, "pong": True, "engine": ENGINE_VERSION, "pairs": kinds}, ensure_ascii=False), flush=True)
+                continue
             src = (req.get("src") or "en").lower()
             tgt = (req.get("tgt") or "tr").lower()
             if src == "auto":
@@ -208,8 +260,8 @@ def main() -> None:
             else:
                 outs = engine.translate_many(src, tgt, [req.get("text") or ""])
                 print(json.dumps({"id": req_id, "text": outs[0]}, ensure_ascii=False), flush=True)
-        except Exception as exc:  # never die on a bad request
-            print(json.dumps({"id": req_id, "error": str(exc)}), flush=True)
+        except Exception as exc:
+            print(json.dumps({"id": req_id, "error": str(exc)}, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

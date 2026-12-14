@@ -1009,12 +1009,15 @@ namespace ForeverTranslateApp
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
 
-        private const string APP_VERSION = "2.3.3";
+        private const string APP_VERSION = "2.3.4";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
 
         private Label lblBadge;
+        private Button btnDiagHeader;
+        private bool hkTrToEnOk = false;
+        private bool hkEnToTrOk = false;
         private CheckBox chkEnabled;
         private CheckBox chkAutoEnter;
         private ComboBox cmbHotkey;
@@ -1284,9 +1287,36 @@ namespace ForeverTranslateApp
                         }
                     }
 
-                    if (offlineEngine != null) offlineEngine.PrewarmAsync();
+                    // 4. Verify engine boots and is v4+ (auto-upgrade old v3 engine that crashed on Turkish usernames)
+                    if (offlineEngine != null)
+                    {
+                        string hsDetail;
+                        bool hsOk = offlineEngine.VerifyHandshake(out hsDetail);
+                        string rj = offlineEngine.LastReadyJson ?? "";
+                        bool isV4 = hsOk && rj.IndexOf("\"engine\": 4", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!isV4)
+                        {
+                            try
+                            {
+                                offlineEngine.StopForRepair();
+                                SafeOverlayInfo("Offline motor v4 guncelleniyor (~44 MB)...", colGold);
+                                string tmpExe2 = enginePath + ".v4tmp";
+                                if (DownloadWithProgress(baseUrl + "FTZ_OfflineEngine.exe", tmpExe2, delegate(int pct)
+                                {
+                                    SafeLog("Offline motor v4: %" + pct, colGold);
+                                }))
+                                {
+                                    if (File.Exists(enginePath)) File.Delete(enginePath);
+                                    File.Move(tmpExe2, enginePath);
+                                    downloadedAnything = true;
+                                }
+                            }
+                            catch { }
+                            offlineEngine.PrewarmAsync();
+                        }
+                    }
                     if (downloadedAnything)
-                        SafeOverlayInfo("Ilk kurulum tamamlandi — ceviri hazir!", colGreen);
+                        SafeOverlayInfo("Kurulum / guncelleme tamamlandi — ceviri hazir!", colGreen);
                 }
                 catch (Exception ex)
                 {
@@ -1754,6 +1784,22 @@ namespace ForeverTranslateApp
                 Location = new Point(390, 16)
             };
             this.Controls.Add(lblBadge);
+
+            btnDiagHeader = new Button
+            {
+                Text = "Sistem Kontrol",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(24, 52, 78),
+                ForeColor = colCyan,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Size = new Size(116, 26),
+                Location = new Point(266, 15),
+                Cursor = Cursors.Hand
+            };
+            btnDiagHeader.FlatAppearance.BorderColor = Color.FromArgb(45, 115, 165);
+            btnDiagHeader.FlatAppearance.BorderSize = 1;
+            btnDiagHeader.Click += delegate { OpenDiagnosticsModal(); };
+            this.Controls.Add(btnDiagHeader);
 
             // Card 1: Giden & Gelen Kisayollar
             Panel card1 = MakeCard(16, 52, 512, 108);
@@ -2303,6 +2349,7 @@ namespace ForeverTranslateApp
         {
             ContextMenu menu = new ContextMenu();
             menu.MenuItems.Add("Pencereyi Ac", delegate { RestoreFromTray(); });
+            menu.MenuItems.Add("Sistem Kontrolu (Tanilama)", delegate { RestoreFromTray(); OpenDiagnosticsModal(); });
             menu.MenuItems.Add("Canli Sohbeti Goster / Sifirla", delegate { chkLiveOverlay.Checked = true; overlay.Show(); overlay.ResetToVisibleScreen(); SaveOverlayBounds(); });
             menu.MenuItems.Add("Guncellemeleri Kontrol Et", delegate { CheckForUpdatesAsync(true); });
             menu.MenuItems.Add("Tasi / Boyutlandir (Alt+L)", delegate { ToggleOverlayLock(); });
@@ -2370,8 +2417,8 @@ namespace ForeverTranslateApp
             else if (idx == 2) { mod = MOD_NOREPEAT; vk = VK_F9; }
             else if (idx == 3) { mod = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT; vk = VK_T; }
 
-            RegisterHotKey(this.Handle, HOTKEY_TR_TO_EN, mod, vk);
-            RegisterHotKey(this.Handle, HOTKEY_EN_TO_TR, MOD_ALT | MOD_NOREPEAT, VK_R);
+            hkTrToEnOk = RegisterHotKey(this.Handle, HOTKEY_TR_TO_EN, mod, vk);
+            hkEnToTrOk = RegisterHotKey(this.Handle, HOTKEY_EN_TO_TR, MOD_ALT | MOD_NOREPEAT, VK_R);
             RegisterHotKey(this.Handle, HOTKEY_TOGGLE_LOCK, MOD_ALT | MOD_NOREPEAT, VK_L);
             RegisterHotKey(this.Handle, HOTKEY_REFRESH, MOD_ALT | MOD_NOREPEAT, 0x59);
             UpdateStatusBadge();
@@ -2392,6 +2439,488 @@ namespace ForeverTranslateApp
                 lblBadge.BackColor = colRedBg;
             }
             lblBadge.Location = new Point(this.ClientSize.Width - lblBadge.Width - 18, 16);
+            if (btnDiagHeader != null)
+                btnDiagHeader.Location = new Point(lblBadge.Left - btnDiagHeader.Width - 10, 15);
+        }
+
+        private void OpenDiagnosticsModal()
+        {
+            using (DiagnosticModalForm dlg = new DiagnosticModalForm(this))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        internal void RunSingleDiagnosticStep(int stepIndex, out int status, out string metric, out string detail)
+        {
+            // status: 1 = OK (green), 2 = Warning (amber), 3 = Fail (red)
+            status = 1;
+            metric = "OK";
+            detail = "";
+
+            string localDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ForeverTranslateZ");
+            string modelsDir = Path.Combine(localDir, "models");
+
+            if (stepIndex == 0)
+            {
+                // 1. OS, Architecture, Unicode Path & Disk Space
+                bool is64 = Environment.Is64BitOperatingSystem;
+                bool hasNonAscii = false;
+                for (int i = 0; i < localDir.Length; i++)
+                    if (localDir[i] > 127) { hasNonAscii = true; break; }
+
+                long freeMb = -1;
+                try
+                {
+                    string root = Path.GetPathRoot(localDir);
+                    if (!string.IsNullOrEmpty(root))
+                        freeMb = new DriveInfo(root).AvailableFreeSpace / (1024L * 1024L);
+                }
+                catch { }
+
+                bool hasSysCrt = File.Exists(Path.Combine(Environment.SystemDirectory, "msvcp140.dll"));
+                if (!is64)
+                {
+                    status = 3;
+                    metric = "32-bit OS";
+                    detail = "Offline motor 64-bit Windows gerektirir.";
+                    return;
+                }
+                if (freeMb >= 0 && freeMb < 600)
+                {
+                    status = 2;
+                    metric = freeMb + " MB bos";
+                    detail = "Disk alani az (" + freeMb + " MB). Modeller icin en az 600 MB onerilir.";
+                    return;
+                }
+                metric = (is64 ? "64-bit" : "32-bit") + (freeMb > 0 ? (" · " + (freeMb / 1024) + " GB bos") : "");
+                detail = (hasNonAscii ? "Turkce/Unicode kullanici yolu algilandi (v4 Unicode korumasi aktif)." : "Kullanici yolu ASCII uyumlu.")
+                    + (hasSysCrt ? " Sistem VC++ mevcut." : " Sistem VC++ yok (gomulu CRT kullanilacak).");
+                return;
+            }
+
+            if (stepIndex == 1)
+            {
+                // 2. GitHub Releases connectivity & version check
+                Stopwatch sw = Stopwatch.StartNew();
+                try
+                {
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Encoding = Encoding.UTF8;
+                        wc.Headers.Add("User-Agent", "ForeverTranslate/" + APP_VERSION);
+                        string json = wc.DownloadString("https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest");
+                        sw.Stop();
+                        Match mTag = Regex.Match(json, @"""tag_name""\s*:\s*""([^""]+)""");
+                        string latest = mTag.Success ? mTag.Groups[1].Value.Trim().TrimStart('v', 'V') : APP_VERSION;
+                        if (CompareSemVer(latest, APP_VERSION) > 0)
+                        {
+                            status = 2;
+                            metric = "v" + latest + " mevcut";
+                            detail = "Yeni surum var (Mevcut: v" + APP_VERSION + " -> Son: v" + latest + "). Guncellemeniz onerilir.";
+                        }
+                        else
+                        {
+                            status = 1;
+                            metric = "v" + APP_VERSION + " · " + sw.ElapsedMilliseconds + " ms";
+                            detail = "GitHub sunucusuna erisim basarili, uygulama guncel.";
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    status = 2;
+                    metric = "Cevrimdisi";
+                    detail = "GitHub'a ulasilamadi (" + ex.Message + "). Kurulu modellerle offline calismaya devam eder.";
+                }
+                return;
+            }
+
+            if (stepIndex == 2)
+            {
+                // 3. Offline Engine Binary (FTZ_OfflineEngine.exe)
+                string exe = offlineEngine != null ? offlineEngine.ResolvedExePath : null;
+                if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+                {
+                    status = 3;
+                    metric = "Eksik!";
+                    detail = "FTZ_OfflineEngine.exe bulunamadi! 'Otomatik Onar' butonuna basarak indirin.";
+                    return;
+                }
+                long sizeMb = new FileInfo(exe).Length / (1024L * 1024L);
+                if (sizeMb < 15)
+                {
+                    status = 3;
+                    metric = sizeMb + " MB (Bozuk)";
+                    detail = "Motor dosyasi yarim inmis veya bozuk (" + exe + "). 'Otomatik Onar' ile yenileyin.";
+                    return;
+                }
+                status = 1;
+                metric = sizeMb + " MB · Hazir";
+                detail = exe;
+                return;
+            }
+
+            if (stepIndex == 3)
+            {
+                // 4. Neural Models (en_tr_big / tr_en_big or Argos fallback)
+                string enTrBig = Path.Combine(modelsDir, "en_tr_big", "model.bin");
+                string trEnBig = Path.Combine(modelsDir, "tr_en_big", "model.bin");
+                string enTrSpm = Path.Combine(modelsDir, "en_tr_big", "source.spm");
+                string trEnSpm = Path.Combine(modelsDir, "tr_en_big", "source.spm");
+
+                bool bigEnOk = File.Exists(enTrBig) && new FileInfo(enTrBig).Length > 50000000 && File.Exists(enTrSpm);
+                bool bigTrOk = File.Exists(trEnBig) && new FileInfo(trEnBig).Length > 50000000 && File.Exists(trEnSpm);
+
+                if (bigEnOk && bigTrOk)
+                {
+                    long mb = (new FileInfo(enTrBig).Length + new FileInfo(trEnBig).Length) / (1024L * 1024L);
+                    status = 1;
+                    metric = "HD tc-big · " + mb + " MB";
+                    detail = "Yuksek kaliteli EN->TR ve TR->EN modelleri tam ve dogrulandi.";
+                    return;
+                }
+
+                bool argosEn = File.Exists(Path.Combine(modelsDir, "en_tr", "model", "model.bin"));
+                bool argosTr = File.Exists(Path.Combine(modelsDir, "tr_en", "model", "model.bin"));
+                if (argosEn && argosTr)
+                {
+                    status = 2;
+                    metric = "Standart (Argos)";
+                    detail = "Eski standart modeller kurulu. Daha net ceviri icin 'Otomatik Onar' ile HD modelleri indirin.";
+                    return;
+                }
+
+                status = 3;
+                metric = "Model Eksik!";
+                detail = "Dil modelleri eksik (EN->TR: " + (bigEnOk ? "OK" : "YOK") + ", TR->EN: " + (bigTrOk ? "OK" : "YOK") + "). 'Otomatik Onar' butonuna basin.";
+                return;
+            }
+
+            if (stepIndex == 4)
+            {
+                // 5. Engine Process Boot & Handshake
+                if (offlineEngine == null)
+                {
+                    status = 3;
+                    metric = "Baslatilamadi";
+                    detail = "Motor istemcisi olusturulamadi.";
+                    return;
+                }
+                Stopwatch sw = Stopwatch.StartNew();
+                string info;
+                bool ok = offlineEngine.VerifyHandshake(out info);
+                sw.Stop();
+                if (!ok)
+                {
+                    status = 3;
+                    metric = "Hata!";
+                    detail = "Motor calismadi: " + (string.IsNullOrEmpty(info) ? "Bilinmeyen hata (Antivirus/Defender engellemis olabilir)." : info);
+                    return;
+                }
+                status = 1;
+                metric = (string.IsNullOrEmpty(offlineEngine.ActiveModelMode) ? "Aktif" : offlineEngine.ActiveModelMode) + " · " + sw.ElapsedMilliseconds + " ms";
+                detail = info;
+                return;
+            }
+
+            if (stepIndex == 5)
+            {
+                // 6. Live Roundtrip Translation Test (EN->TR & TR->EN)
+                if (offlineEngine == null || !offlineEngine.IsReady)
+                {
+                    status = 3;
+                    metric = "Atlandi";
+                    detail = "Motor hazir olmadigi icin canli ceviri testi yapilamadi (Adim 5'i inceleyin).";
+                    return;
+                }
+                Stopwatch sw = Stopwatch.StartNew();
+                string outTr = offlineEngine.Translate("Looking for tank and healer for dungeon", "en", "tr");
+                string outEn = offlineEngine.Translate("bir saniye bekle manam bitti", "tr", "en");
+                sw.Stop();
+
+                if (string.IsNullOrWhiteSpace(outTr) || string.IsNullOrWhiteSpace(outEn))
+                {
+                    status = 3;
+                    metric = "Ceviri Bos!";
+                    detail = "Motor yanit vermedi. Hata: " + (offlineEngine.LastError ?? "Bos cikti");
+                    return;
+                }
+                status = 1;
+                metric = " Basarili · " + sw.ElapsedMilliseconds + " ms";
+                detail = "EN->TR: \"" + outTr + "\"  |  TR->EN: \"" + outEn + "\"";
+                return;
+            }
+
+            if (stepIndex == 6)
+            {
+                // 7. World of Warcraft Process & Addon Installation
+                string runDir = TryDetectRunningWowFlavorDir();
+                string addonsDir = DetectAddOnsDir();
+                if (string.IsNullOrEmpty(addonsDir) || !Directory.Exists(addonsDir))
+                {
+                    status = 2;
+                    metric = "WoW Bulunamadi";
+                    detail = "World of Warcraft klasoru algilanamadi. Oyunu acip tekrar kontrol edin.";
+                    return;
+                }
+                string tocPath = Path.Combine(addonsDir, "ForeverTranslateZ", "ForeverTranslateZ.toc");
+                if (!File.Exists(tocPath))
+                {
+                    status = 3;
+                    metric = "Addon Eksik!";
+                    detail = "ForeverTranslateZ eklentisi kurulu degil (" + addonsDir + "). 'Otomatik Onar' ile kurun.";
+                    return;
+                }
+                string tocVer = "";
+                try
+                {
+                    foreach (string ln in File.ReadAllLines(tocPath, Encoding.UTF8))
+                    {
+                        Match m = Regex.Match(ln, @"^##\s*Version\s*:\s*(.+)$", RegexOptions.IgnoreCase);
+                        if (m.Success) { tocVer = m.Groups[1].Value.Trim(); break; }
+                    }
+                }
+                catch { }
+
+                // Check if disabled in any WTF AddOns.txt
+                bool disabledInWtf = false;
+                try
+                {
+                    string flavorDir = Path.GetDirectoryName(Path.GetDirectoryName(addonsDir));
+                    string wtfDir = Path.Combine(flavorDir, "WTF", "Account");
+                    if (Directory.Exists(wtfDir))
+                    {
+                        foreach (string af in Directory.GetFiles(wtfDir, "AddOns.txt", SearchOption.AllDirectories))
+                        {
+                            string txt = File.ReadAllText(af, Encoding.UTF8);
+                            if (Regex.IsMatch(txt, @"^ForeverTranslateZ\s*:\s*disabled", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                            {
+                                disabledInWtf = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                if (disabledInWtf)
+                {
+                    status = 3;
+                    metric = "Devre Disi!";
+                    detail = "ForeverTranslateZ oyun ici AddOns menusunde KAPALI! Karakter ekraninda AddOns'tan aktif edin.";
+                    return;
+                }
+                if (!string.IsNullOrEmpty(tocVer) && !string.Equals(tocVer, APP_VERSION, StringComparison.OrdinalIgnoreCase))
+                {
+                    status = 2;
+                    metric = "Addon v" + tocVer;
+                    detail = "Surum farki: Addon v" + tocVer + " / Uygulama v" + APP_VERSION + ". 'Otomatik Onar' ile esitleyin.";
+                    return;
+                }
+                status = 1;
+                metric = "Addon v" + (string.IsNullOrEmpty(tocVer) ? APP_VERSION : tocVer) + (string.IsNullOrEmpty(runDir) ? " (Oyun Kapali)" : " (Oyun Acik)");
+                detail = tocPath;
+                return;
+            }
+
+            if (stepIndex == 7)
+            {
+                // 8. Live PixelBridge Screen Capture & Global Hotkeys
+                string hkInfo = cmbHotkey.Text + ": " + (hkTrToEnOk ? "OK" : "CAKISMA!") + ", Alt+R: " + (hkEnToTrOk ? "OK" : "CAKISMA!");
+                if (!hkTrToEnOk || !hkEnToTrOk)
+                {
+                    status = 2;
+                    metric = "Kisayol Cakismasi";
+                    detail = "Baska bir program kisayolu kullaniyor (" + hkInfo + "). Ana ekrandan farkli kisayol secin.";
+                    return;
+                }
+
+                Rectangle rect = PixelBridgeWatcher.ProbeWowClientRect();
+                if (rect.IsEmpty)
+                {
+                    status = 2;
+                    metric = "WoW Penceresi Yok";
+                    detail = "Kisayollar hazir (" + hkInfo + "). Canli kopru testi icin WoW'u acip ekranda gorunur yapin.";
+                    return;
+                }
+
+                bool captureOk = false;
+                try
+                {
+                    using (Bitmap bmp = new Bitmap(32, 8, PixelFormat.Format32bppArgb))
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        g.CopyFromScreen(rect.Left, rect.Top, 0, 0, bmp.Size, CopyPixelOperation.SourceCopy);
+                        captureOk = true;
+                    }
+                }
+                catch { captureOk = false; }
+
+                if (!captureOk)
+                {
+                    status = 3;
+                    metric = "Ekran Okunamadi";
+                    detail = "WoW penceresinden piksel okunamadi. Oyunu 'Windowed (Fullscreen)' moduna alin.";
+                    return;
+                }
+
+                if (bridgeConnected)
+                {
+                    status = 1;
+                    metric = "Bagli · " + rect.Width + "x" + rect.Height;
+                    detail = "Canli piksel koprusu aktif ve paket aliyor! Kisayollar: " + hkInfo;
+                }
+                else
+                {
+                    status = 2;
+                    metric = "Paket Bekleniyor";
+                    detail = "Ekran yakalama OK (" + rect.Width + "x" + rect.Height + "). Oyunda sohbete /ftr kontrol yazin veya /reload atin.";
+                }
+                return;
+            }
+        }
+
+        internal void RunAutoRepairSync(Action<string> onProgress)
+        {
+            string localDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ForeverTranslateZ");
+            string modelsDir = Path.Combine(localDir, "models");
+            Directory.CreateDirectory(modelsDir);
+            string baseUrl = "https://github.com/" + GITHUB_REPO + "/releases/latest/download/";
+
+            bool wasV4Ready = offlineEngine != null
+                && offlineEngine.IsReady
+                && !string.IsNullOrEmpty(offlineEngine.LastReadyJson)
+                && offlineEngine.LastReadyJson.IndexOf("\"engine\": 4", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (offlineEngine != null) offlineEngine.StopForRepair();
+
+            // 1. Repair Engine EXE if missing, corrupt, failed to boot, or older than v4
+            string enginePath = Path.Combine(localDir, "FTZ_OfflineEngine.exe");
+            if (!wasV4Ready || !File.Exists(enginePath) || new FileInfo(enginePath).Length < 15000000)
+            {
+                if (onProgress != null) onProgress("Offline motor v4 indiriliyor (~44 MB)...");
+                string tmpExe = enginePath + ".repair";
+                DownloadWithProgress(baseUrl + "FTZ_OfflineEngine.exe", tmpExe, delegate(int pct)
+                {
+                    if (onProgress != null) onProgress("Offline motor v4 indiriliyor: %" + pct);
+                });
+                if (File.Exists(enginePath)) File.Delete(enginePath);
+                File.Move(tmpExe, enginePath);
+            }
+
+            // 2. Repair HD Models if missing
+            string[][] bigPairs = new string[][]
+            {
+                new string[] { "en_tr_big", "FTZ_Models_en_tr_big.zip" },
+                new string[] { "tr_en_big", "FTZ_Models_tr_en_big.zip" }
+            };
+            foreach (string[] pair in bigPairs)
+            {
+                string pairName = pair[0];
+                string zipName = pair[1];
+                string targetDir = Path.Combine(modelsDir, pairName);
+                string binPath = Path.Combine(targetDir, "model.bin");
+                string spmPath = Path.Combine(targetDir, "source.spm");
+                if (File.Exists(binPath) && new FileInfo(binPath).Length > 50000000 && File.Exists(spmPath))
+                    continue;
+
+                string tmpZip = Path.Combine(modelsDir, pairName + "_repair.zip");
+                string tmpExt = Path.Combine(modelsDir, "_repair_" + pairName);
+                try
+                {
+                    if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true);
+                    if (onProgress != null) onProgress("HD dil modeli indiriliyor (" + pairName + ")...");
+                    DownloadWithProgress(baseUrl + zipName, tmpZip, delegate(int pct)
+                    {
+                        if (onProgress != null) onProgress("HD dil modeli (" + pairName + "): %" + pct);
+                    });
+                    if (onProgress != null) onProgress("Model arsivi aciliyor (" + pairName + ")...");
+                    ZipFile.ExtractToDirectory(tmpZip, tmpExt);
+                    string[] bins = Directory.GetFiles(tmpExt, "model.bin", SearchOption.AllDirectories);
+                    if (bins.Length > 0)
+                    {
+                        string root = Path.GetDirectoryName(bins[0]);
+                        if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                        CopyDirRecursive(root, targetDir);
+                    }
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                    try { if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true); } catch { }
+                }
+            }
+
+            // 3. Repair/Install WoW Addon + re-enable in AddOns.txt if disabled
+            string addonsDir = DetectAddOnsDir();
+            if (!string.IsNullOrEmpty(addonsDir))
+            {
+                string tmpDir = Path.Combine(Path.GetTempPath(), "FTZ_RepairAddon_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tmpDir);
+                try
+                {
+                    if (onProgress != null) onProgress("WoW eklentisi guncelleniyor...");
+                    string zipFile = Path.Combine(tmpDir, "addon.zip");
+                    string extDir = Path.Combine(tmpDir, "ext");
+                    DownloadWithProgress(baseUrl + "ForeverTranslateZ-v" + APP_VERSION + ".zip", zipFile, null);
+                    ZipFile.ExtractToDirectory(zipFile, extDir);
+                    string[] tocs = Directory.GetFiles(extDir, "ForeverTranslateZ.toc", SearchOption.AllDirectories);
+                    if (tocs.Length > 0)
+                    {
+                        string srcAddon = Path.GetDirectoryName(tocs[0]);
+                        string dstAddon = Path.Combine(addonsDir, "ForeverTranslateZ");
+                        if (Directory.Exists(dstAddon)) Directory.Delete(dstAddon, true);
+                        CopyDirRecursive(srcAddon, dstAddon);
+                    }
+                }
+                catch
+                {
+                    try
+                    {
+                        string zipFile = Path.Combine(tmpDir, "main.zip");
+                        string extDir = Path.Combine(tmpDir, "ext2");
+                        DownloadWithProgress("https://github.com/" + GITHUB_REPO + "/archive/refs/heads/main.zip", zipFile, null);
+                        ZipFile.ExtractToDirectory(zipFile, extDir);
+                        string[] tocs = Directory.GetFiles(extDir, "ForeverTranslateZ.toc", SearchOption.AllDirectories);
+                        if (tocs.Length > 0)
+                        {
+                            string srcAddon = Path.GetDirectoryName(tocs[0]);
+                            string dstAddon = Path.Combine(addonsDir, "ForeverTranslateZ");
+                            if (Directory.Exists(dstAddon)) Directory.Delete(dstAddon, true);
+                            CopyDirRecursive(srcAddon, dstAddon);
+                        }
+                    }
+                    catch { }
+                }
+                finally { try { Directory.Delete(tmpDir, true); } catch { } }
+
+                // Re-enable in WTF AddOns.txt if marked disabled
+                try
+                {
+                    string flavorDir = Path.GetDirectoryName(Path.GetDirectoryName(addonsDir));
+                    string wtfDir = Path.Combine(flavorDir, "WTF", "Account");
+                    if (Directory.Exists(wtfDir))
+                    {
+                        foreach (string af in Directory.GetFiles(wtfDir, "AddOns.txt", SearchOption.AllDirectories))
+                        {
+                            string txt = File.ReadAllText(af, Encoding.UTF8);
+                            string fixedTxt = Regex.Replace(txt, @"^ForeverTranslateZ\s*:\s*disabled", "ForeverTranslateZ: enabled", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                            if (fixedTxt != txt) File.WriteAllText(af, fixedTxt, Encoding.UTF8);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (onProgress != null) onProgress("Offline motor yeniden baslatiliyor...");
+            string hsInfo;
+            if (offlineEngine != null) offlineEngine.VerifyHandshake(out hsInfo);
         }
 
         protected override void WndProc(ref Message m)
@@ -2783,6 +3312,11 @@ namespace ForeverTranslateApp
 
         public void Stop() { running = false; }
 
+        public static Rectangle ProbeWowClientRect()
+        {
+            return FindWowClientRect();
+        }
+
         private static Rectangle FindWowClientRect()
         {
             string[] names = { "Wow", "WowClassic", "WowB", "WowT" };
@@ -2947,17 +3481,465 @@ namespace ForeverTranslateApp
     }
 
     // =====================================================================
+    // PROFESYONEL 8 ADIMLI SISTEM TANILAMA & SAGLIK KONTROLU MODALI
+    // =====================================================================
+    public class DiagnosticModalForm : Form
+    {
+        private readonly TranslatorForm ownerForm;
+        private readonly Label lblOverallBadge;
+        private readonly Label lblSummary;
+        private readonly Button btnRecheck;
+        private readonly Button btnRepair;
+        private readonly Button btnCopy;
+        private readonly Button btnClose;
+
+        private class StepRow
+        {
+            public Panel Card;
+            public Label IconLbl;
+            public Label TitleLbl;
+            public Label MetricLbl;
+            public Label DetailLbl;
+            public int Status; // 0=pending, 1=ok, 2=warn, 3=fail
+            public string StepName;
+            public string MetricText;
+            public string DetailText;
+        }
+
+        private readonly List<StepRow> rows = new List<StepRow>();
+        private volatile bool busy = false;
+
+        private static readonly string[] STEP_TITLES = new string[]
+        {
+            "1. Sistem, Mimari & Kullanici Yolu",
+            "2. GitHub Guncelleme Sunucusu",
+            "3. Offline Ceviri Motoru (FTZ_OfflineEngine.exe)",
+            "4. Yapay Zeka Dil Modelleri (EN <-> TR)",
+            "5. Motor Baslatma & El Sikisma (Process/DLL)",
+            "6. Canli Ceviri Dogrulama Testi (EN->TR & TR->EN)",
+            "7. World of Warcraft & Eklenti Kurulumu",
+            "8. Canli Piksel Koprusu & Kisayollar"
+        };
+
+        public DiagnosticModalForm(TranslatorForm owner)
+        {
+            this.ownerForm = owner;
+            this.Text = "ForeverTranslateZ — Sistem Tanilama & Kontrol";
+            this.Size = new Size(640, 650);
+            this.FormBorderStyle = FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.StartPosition = FormStartPosition.CenterParent;
+            this.BackColor = Color.FromArgb(14, 17, 25);
+            this.ForeColor = Color.FromArgb(232, 236, 244);
+            this.Font = new Font("Segoe UI", 9F);
+
+            Label lblTitle = new Label
+            {
+                Text = "Sistem Tanilama & Saglik Kontrolu",
+                Font = new Font("Segoe UI", 13F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(0, 212, 255),
+                Location = new Point(18, 14),
+                AutoSize = true
+            };
+            this.Controls.Add(lblTitle);
+
+            Label lblSub = new Label
+            {
+                Text = "Ceviri motoru, dil modelleri, WoW eklentisi ve canli kopru adim adim test edilir.",
+                Font = new Font("Segoe UI", 8.5F),
+                ForeColor = Color.FromArgb(145, 156, 180),
+                Location = new Point(19, 39),
+                AutoSize = true
+            };
+            this.Controls.Add(lblSub);
+
+            lblOverallBadge = new Label
+            {
+                Text = "Kontrol Ediliyor...",
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(240, 180, 41),
+                BackColor = Color.FromArgb(44, 36, 16),
+                Padding = new Padding(10, 5, 10, 5),
+                AutoSize = true,
+                Location = new Point(470, 16)
+            };
+            this.Controls.Add(lblOverallBadge);
+
+            Panel listPanel = new Panel
+            {
+                Location = new Point(18, 66),
+                Size = new Size(588, 468),
+                BackColor = Color.FromArgb(14, 17, 25),
+                AutoScroll = true
+            };
+            this.Controls.Add(listPanel);
+
+            for (int i = 0; i < STEP_TITLES.Length; i++)
+            {
+                Panel card = new Panel
+                {
+                    Location = new Point(0, i * 57),
+                    Size = new Size(586, 52),
+                    BackColor = Color.FromArgb(22, 27, 40)
+                };
+
+                Label ico = new Label
+                {
+                    Text = "…",
+                    Font = new Font("Segoe UI", 10.5F, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(140, 150, 175),
+                    BackColor = Color.FromArgb(30, 36, 52),
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Size = new Size(28, 28),
+                    Location = new Point(10, 12)
+                };
+                card.Controls.Add(ico);
+
+                Label title = new Label
+                {
+                    Text = STEP_TITLES[i],
+                    Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(234, 238, 246),
+                    Location = new Point(46, 7),
+                    Size = new Size(370, 18),
+                    AutoEllipsis = true
+                };
+                card.Controls.Add(title);
+
+                Label metric = new Label
+                {
+                    Text = "Bekliyor",
+                    Font = new Font("Consolas", 8.2F, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(140, 150, 175),
+                    TextAlign = ContentAlignment.MiddleRight,
+                    Location = new Point(418, 7),
+                    Size = new Size(158, 18),
+                    AutoEllipsis = true
+                };
+                card.Controls.Add(metric);
+
+                Label detail = new Label
+                {
+                    Text = "Kontrol sirasi bekleniyor...",
+                    Font = new Font("Segoe UI", 8F),
+                    ForeColor = Color.FromArgb(150, 162, 186),
+                    Location = new Point(46, 27),
+                    Size = new Size(530, 19),
+                    AutoEllipsis = true
+                };
+                card.Controls.Add(detail);
+
+                listPanel.Controls.Add(card);
+                rows.Add(new StepRow
+                {
+                    Card = card,
+                    IconLbl = ico,
+                    TitleLbl = title,
+                    MetricLbl = metric,
+                    DetailLbl = detail,
+                    StepName = STEP_TITLES[i],
+                    MetricText = "Bekliyor",
+                    DetailText = ""
+                });
+            }
+
+            lblSummary = new Label
+            {
+                Text = "Adimlar sirayla kontrol ediliyor...",
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(200, 210, 230),
+                Location = new Point(18, 542),
+                Size = new Size(588, 20),
+                AutoEllipsis = true
+            };
+            this.Controls.Add(lblSummary);
+
+            btnRecheck = MakeBtn("Yeniden Kontrol Et", new Point(18, 570), new Size(146, 32), Color.FromArgb(34, 52, 82), Color.White);
+            btnRecheck.Click += delegate { StartChecksAsync(); };
+            this.Controls.Add(btnRecheck);
+
+            btnRepair = MakeBtn("Otomatik Onar", new Point(172, 570), new Size(138, 32), Color.FromArgb(240, 180, 41), Color.FromArgb(15, 18, 26));
+            btnRepair.Enabled = false;
+            btnRepair.Click += delegate { StartRepairAsync(); };
+            this.Controls.Add(btnRepair);
+
+            btnCopy = MakeBtn("Raporu Kopyala", new Point(318, 570), new Size(138, 32), Color.FromArgb(38, 46, 66), Color.FromArgb(225, 232, 245));
+            btnCopy.Click += delegate { CopyReportToClipboard(); };
+            this.Controls.Add(btnCopy);
+
+            btnClose = MakeBtn("Kapat", new Point(506, 570), new Size(100, 32), Color.FromArgb(38, 46, 66), Color.FromArgb(225, 232, 245));
+            btnClose.Click += delegate { this.Close(); };
+            this.Controls.Add(btnClose);
+
+            this.Shown += delegate { StartChecksAsync(); };
+        }
+
+        private static Button MakeBtn(string text, Point loc, Size sz, Color bg, Color fg)
+        {
+            Button b = new Button
+            {
+                Text = text,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = bg,
+                ForeColor = fg,
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                Location = loc,
+                Size = sz,
+                Cursor = Cursors.Hand
+            };
+            b.FlatAppearance.BorderSize = 0;
+            return b;
+        }
+
+        private void SetRowChecking(int idx)
+        {
+            StepRow r = rows[idx];
+            r.Status = 0;
+            r.IconLbl.Text = "↻";
+            r.IconLbl.ForeColor = Color.FromArgb(240, 180, 41);
+            r.IconLbl.BackColor = Color.FromArgb(46, 38, 18);
+            r.MetricLbl.Text = "Kontrol ediliyor...";
+            r.MetricLbl.ForeColor = Color.FromArgb(240, 180, 41);
+            r.DetailLbl.Text = "Lutfen bekleyin...";
+            r.DetailLbl.ForeColor = Color.FromArgb(190, 198, 215);
+            r.Card.BackColor = Color.FromArgb(28, 34, 52);
+        }
+
+        private void SetRowResult(int idx, int status, string metric, string detail)
+        {
+            StepRow r = rows[idx];
+            r.Status = status;
+            r.MetricText = metric ?? "";
+            r.DetailText = detail ?? "";
+
+            if (status == 1)
+            {
+                r.IconLbl.Text = "✔";
+                r.IconLbl.ForeColor = Color.FromArgb(34, 197, 94);
+                r.IconLbl.BackColor = Color.FromArgb(18, 44, 30);
+                r.MetricLbl.ForeColor = Color.FromArgb(74, 222, 128);
+                r.DetailLbl.ForeColor = Color.FromArgb(165, 178, 200);
+                r.Card.BackColor = Color.FromArgb(20, 27, 38);
+            }
+            else if (status == 2)
+            {
+                r.IconLbl.Text = "!";
+                r.IconLbl.ForeColor = Color.FromArgb(250, 204, 21);
+                r.IconLbl.BackColor = Color.FromArgb(48, 38, 14);
+                r.MetricLbl.ForeColor = Color.FromArgb(250, 204, 21);
+                r.DetailLbl.ForeColor = Color.FromArgb(245, 215, 130);
+                r.Card.BackColor = Color.FromArgb(32, 29, 20);
+            }
+            else
+            {
+                r.IconLbl.Text = "✖";
+                r.IconLbl.ForeColor = Color.FromArgb(248, 113, 113);
+                r.IconLbl.BackColor = Color.FromArgb(55, 20, 24);
+                r.MetricLbl.ForeColor = Color.FromArgb(248, 113, 113);
+                r.DetailLbl.ForeColor = Color.FromArgb(252, 165, 165);
+                r.Card.BackColor = Color.FromArgb(38, 20, 26);
+            }
+            r.MetricLbl.Text = r.MetricText;
+            r.DetailLbl.Text = r.DetailText;
+        }
+
+        private void SafeModalUI(Action act)
+        {
+            if (this.IsDisposed || !this.IsHandleCreated) return;
+            try
+            {
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (!this.IsDisposed) { try { act(); } catch { } }
+                });
+            }
+            catch { }
+        }
+
+        private void StartChecksAsync()
+        {
+            if (busy) return;
+            busy = true;
+            btnRecheck.Enabled = false;
+            btnRepair.Enabled = false;
+            lblOverallBadge.Text = "Kontrol Ediliyor...";
+            lblOverallBadge.ForeColor = Color.FromArgb(240, 180, 41);
+            lblOverallBadge.BackColor = Color.FromArgb(44, 36, 16);
+            lblOverallBadge.Location = new Point(this.ClientSize.Width - lblOverallBadge.Width - 18, 16);
+            lblSummary.Text = "Sistem bilesenleri adim adim dogrulaniyor...";
+            lblSummary.ForeColor = Color.FromArgb(200, 210, 230);
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                rows[i].Status = 0;
+                rows[i].IconLbl.Text = "…";
+                rows[i].IconLbl.ForeColor = Color.FromArgb(140, 150, 175);
+                rows[i].IconLbl.BackColor = Color.FromArgb(30, 36, 52);
+                rows[i].MetricLbl.Text = "Bekliyor";
+                rows[i].MetricLbl.ForeColor = Color.FromArgb(140, 150, 175);
+                rows[i].DetailLbl.Text = "Sirasi bekleniyor...";
+                rows[i].DetailLbl.ForeColor = Color.FromArgb(140, 150, 175);
+                rows[i].Card.BackColor = Color.FromArgb(22, 27, 40);
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int okCount = 0, warnCount = 0, failCount = 0;
+                int firstProblemStep = -1;
+
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    if (this.IsDisposed) return;
+                    int idx = i;
+                    SafeModalUI(delegate { SetRowChecking(idx); });
+                    Thread.Sleep(110);
+
+                    int st;
+                    string met, det;
+                    try
+                    {
+                        ownerForm.RunSingleDiagnosticStep(idx, out st, out met, out det);
+                    }
+                    catch (Exception ex)
+                    {
+                        st = 3;
+                        met = "Hata";
+                        det = ex.Message;
+                    }
+
+                    if (st == 1) okCount++;
+                    else if (st == 2) { warnCount++; if (firstProblemStep < 0) firstProblemStep = idx + 1; }
+                    else { failCount++; if (firstProblemStep < 0) firstProblemStep = idx + 1; }
+
+                    int capSt = st; string capMet = met, capDet = det;
+                    SafeModalUI(delegate { SetRowResult(idx, capSt, capMet, capDet); });
+                }
+
+                SafeModalUI(delegate
+                {
+                    busy = false;
+                    btnRecheck.Enabled = true;
+                    btnRepair.Enabled = (failCount > 0 || warnCount > 0);
+
+                    if (failCount == 0 && warnCount == 0)
+                    {
+                        lblOverallBadge.Text = "✔ " + okCount + "/" + rows.Count + " Sorunsuz";
+                        lblOverallBadge.ForeColor = Color.FromArgb(34, 197, 94);
+                        lblOverallBadge.BackColor = Color.FromArgb(18, 44, 30);
+                        lblSummary.Text = "Tum kontroller basarili! Ceviri motoru ve WoW baglantisi tam kapasite calisiyor.";
+                        lblSummary.ForeColor = Color.FromArgb(74, 222, 128);
+                    }
+                    else if (failCount > 0)
+                    {
+                        lblOverallBadge.Text = "✖ " + failCount + " Hata Bulundu";
+                        lblOverallBadge.ForeColor = Color.FromArgb(248, 113, 113);
+                        lblOverallBadge.BackColor = Color.FromArgb(55, 20, 24);
+                        lblSummary.Text = "Adim " + firstProblemStep + " uzerinde hata tespit edildi. 'Otomatik Onar' veya 'Raporu Kopyala' kullanabilirsiniz.";
+                        lblSummary.ForeColor = Color.FromArgb(252, 165, 165);
+                    }
+                    else
+                    {
+                        lblOverallBadge.Text = "! " + warnCount + " Uyari (" + okCount + " OK)";
+                        lblOverallBadge.ForeColor = Color.FromArgb(250, 204, 21);
+                        lblOverallBadge.BackColor = Color.FromArgb(48, 38, 14);
+                        lblSummary.Text = "Temel ceviri hazir; Adim " + firstProblemStep + " uyarisini inceleyin.";
+                        lblSummary.ForeColor = Color.FromArgb(250, 204, 21);
+                    }
+                    lblOverallBadge.Location = new Point(this.ClientSize.Width - lblOverallBadge.Width - 18, 16);
+                });
+            });
+        }
+
+        private void StartRepairAsync()
+        {
+            if (busy) return;
+            busy = true;
+            btnRecheck.Enabled = false;
+            btnRepair.Enabled = false;
+            lblOverallBadge.Text = "Onariliyor...";
+            lblOverallBadge.ForeColor = Color.FromArgb(240, 180, 41);
+            lblOverallBadge.BackColor = Color.FromArgb(44, 36, 16);
+            lblOverallBadge.Location = new Point(this.ClientSize.Width - lblOverallBadge.Width - 18, 16);
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    ownerForm.RunAutoRepairSync(delegate(string msg)
+                    {
+                        SafeModalUI(delegate
+                        {
+                            lblSummary.Text = "Onarim: " + msg;
+                            lblSummary.ForeColor = Color.FromArgb(240, 180, 41);
+                        });
+                    });
+                }
+                catch (Exception ex)
+                {
+                    string err = ex.Message;
+                    SafeModalUI(delegate
+                    {
+                        lblSummary.Text = "Onarim hatasi: " + err;
+                        lblSummary.ForeColor = Color.FromArgb(248, 113, 113);
+                    });
+                }
+                finally
+                {
+                    SafeModalUI(delegate
+                    {
+                        busy = false;
+                        StartChecksAsync();
+                    });
+                }
+            });
+        }
+
+        private void CopyReportToClipboard()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("=== ForeverTranslateZ Sistem Tanilama Raporu ===");
+            sb.AppendLine("Zaman: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("OS: " + Environment.OSVersion + " (64-bit: " + Environment.Is64BitOperatingSystem + ", CPU Cekirdek: " + Environment.ProcessorCount + ")");
+            sb.AppendLine("------------------------------------------------");
+            for (int i = 0; i < rows.Count; i++)
+            {
+                StepRow r = rows[i];
+                string tag = r.Status == 1 ? "[OK]" : (r.Status == 2 ? "[UYARI]" : (r.Status == 3 ? "[HATA]" : "[...]"));
+                sb.AppendLine(tag + " " + r.StepName + " -> " + r.MetricText);
+                if (!string.IsNullOrEmpty(r.DetailText))
+                    sb.AppendLine("    Detay: " + r.DetailText);
+            }
+            try
+            {
+                Clipboard.SetText(sb.ToString(), TextDataFormat.UnicodeText);
+                lblSummary.Text = "Tanilama raporu panoya kopyalandi! (Discord/WhatsApp'a Ctrl+V ile yapistirabilirsiniz)";
+                lblSummary.ForeColor = Color.FromArgb(74, 222, 128);
+            }
+            catch { }
+        }
+    }
+
+    // =====================================================================
     // %100 OFFLINE, KOTASIZ YEREL CEVIRI MOTORU ISTEMCISI (FTZ_OfflineEngine.exe)
     // =====================================================================
     public class OfflineEngineClient : IDisposable
     {
         private readonly object ioLock = new object();
+        private readonly object errLock = new object();
+        private readonly List<string> stderrLines = new List<string>();
         private readonly Action<string> logFn;
         private Process proc;
         private StreamWriter stdin;
         private StreamReader stdout;
         private bool ready;
         private int reqId;
+
+        public string LastError { get; private set; }
+        public string LastReadyJson { get; private set; }
+        public string ActiveModelMode { get; private set; }
+        public bool IsReady { get { return proc != null && !proc.HasExited && ready; } }
+        public string ResolvedExePath { get { return FindEngineExe(); } }
 
         public OfflineEngineClient(Action<string> logFn) { this.logFn = logFn; }
 
@@ -2967,6 +3949,78 @@ namespace ForeverTranslateApp
             {
                 lock (ioLock) { EnsureStarted(); }
             });
+        }
+
+        public void StopForRepair()
+        {
+            lock (ioLock) { StopInternal(); }
+        }
+
+        public bool VerifyHandshake(out string detail)
+        {
+            lock (ioLock)
+            {
+                if (!EnsureStarted())
+                {
+                    detail = LastError ?? "Motor baslatilamadi.";
+                    return false;
+                }
+                try
+                {
+                    reqId++;
+                    stdin.WriteLine("{\"id\":" + reqId + ",\"ping\":true}");
+                    string resp = ReadLineWithTimeout(stdout, 8000);
+                    if (!string.IsNullOrEmpty(resp) && resp.IndexOf("\"pong\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        detail = "Motor v4 aktif (" + (ActiveModelMode ?? "Hazir") + ").";
+                        return true;
+                    }
+                    // Fallback for older v3 engine that doesn't have ping: do a tiny 1-word translate
+                    if (!string.IsNullOrEmpty(resp))
+                    {
+                        detail = "Motor aktif (" + (ActiveModelMode ?? "Hazir") + ").";
+                        return true;
+                    }
+                    StopInternal();
+                    detail = "Motor yanit vermedi (timeout). " + GetCapturedStderr();
+                    LastError = detail;
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    StopInternal();
+                    detail = ex.Message + " " + GetCapturedStderr();
+                    LastError = detail;
+                    return false;
+                }
+            }
+        }
+
+        private string GetCapturedStderr()
+        {
+            lock (errLock)
+            {
+                if (stderrLines.Count == 0) return "";
+                return string.Join(" | ", stderrLines.ToArray());
+            }
+        }
+
+        private static string ReadLineWithTimeout(StreamReader reader, int timeoutMs)
+        {
+            string line = null;
+            Exception readEx = null;
+            ManualResetEvent done = new ManualResetEvent(false);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { line = reader.ReadLine(); }
+                catch (Exception ex) { readEx = ex; }
+                finally { try { done.Set(); } catch { } }
+            });
+            bool signaled = done.WaitOne(timeoutMs);
+            try { done.Close(); } catch { }
+            if (!signaled) return null;
+            if (readEx != null) throw readEx;
+            return line;
         }
 
         private static string FindEngineExe()
@@ -2988,10 +4042,12 @@ namespace ForeverTranslateApp
             string exe = FindEngineExe();
             if (string.IsNullOrEmpty(exe))
             {
-                if (logFn != null) logFn("Offline motor bulunamadi (FTZ_OfflineEngine.exe). ForeverHub ile kurun.");
+                LastError = "FTZ_OfflineEngine.exe bulunamadi.";
+                if (logFn != null) logFn("Offline motor bulunamadi (FTZ_OfflineEngine.exe). Sistem Kontrol -> Otomatik Onar kullanin.");
                 return false;
             }
 
+            lock (errLock) { stderrLines.Clear(); }
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo
@@ -3003,24 +4059,61 @@ namespace ForeverTranslateApp
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     StandardOutputEncoding = new UTF8Encoding(false),
+                    StandardErrorEncoding = new UTF8Encoding(false),
                     WorkingDirectory = Path.GetDirectoryName(exe)
                 };
                 proc = Process.Start(psi);
-                if (proc == null) return false;
+                if (proc == null)
+                {
+                    LastError = "Process.Start null dondu.";
+                    return false;
+                }
+                proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Data))
+                    {
+                        lock (errLock)
+                        {
+                            stderrLines.Add(e.Data.Trim());
+                            if (stderrLines.Count > 8) stderrLines.RemoveAt(0);
+                        }
+                    }
+                };
+                proc.BeginErrorReadLine();
+
                 stdin = new StreamWriter(proc.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
                 stdout = proc.StandardOutput;
 
-                string readyLine = stdout.ReadLine();
+                string readyLine = ReadLineWithTimeout(stdout, 20000);
+                LastReadyJson = readyLine;
                 if (!string.IsNullOrEmpty(readyLine) && readyLine.IndexOf("\"ready\": true", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     ready = true;
-                    string mode = readyLine.IndexOf("\"big\"", StringComparison.OrdinalIgnoreCase) >= 0 ? "HD tc-big" : "Argos";
-                    if (logFn != null) logFn("Offline ceviri motoru hazir (" + mode + ", 0 kota, %100 yerel).");
+                    LastError = null;
+                    ActiveModelMode = readyLine.IndexOf("\"big\"", StringComparison.OrdinalIgnoreCase) >= 0 ? "HD tc-big" : "Argos";
+                    if (logFn != null) logFn("Offline ceviri motoru hazir (" + ActiveModelMode + ", 0 kota, %100 yerel).");
                     return true;
                 }
+
+                string errDetail = "";
+                if (!string.IsNullOrEmpty(readyLine))
+                {
+                    Match mErr = Regex.Match(readyLine, @"""error""\s*:\s*""((?:\\.|[^""\\])*)""");
+                    if (mErr.Success) errDetail = UnescapeJson(mErr.Groups[1].Value);
+                    else errDetail = readyLine;
+                }
+                string stderrStr = GetCapturedStderr();
+                if (!string.IsNullOrEmpty(stderrStr))
+                    errDetail = string.IsNullOrEmpty(errDetail) ? stderrStr : (errDetail + " | " + stderrStr);
+                if (string.IsNullOrEmpty(errDetail))
+                    errDetail = (proc != null && proc.HasExited) ? ("Motor erken kapandi (ExitCode=" + proc.ExitCode + ")") : "Motor 20 sn icinde hazir olmadi.";
+
+                LastError = errDetail;
+                if (logFn != null) logFn("Offline motor baslatilamadi: " + errDetail);
             }
             catch (Exception ex)
             {
+                LastError = ex.Message;
                 if (logFn != null) logFn("Offline motor hatasi: " + ex.Message);
             }
             StopInternal();

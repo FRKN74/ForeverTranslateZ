@@ -19,12 +19,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build standalone FTZ_OfflineEngine.exe (zero Python needed on user PC)
+      - name: Build standalone FTZ_OfflineEngine.exe (zero Python + zero VC++ redist needed on user PC)
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install ctranslate2 sentencepiece pyinstaller
-          python -m PyInstaller --noconfirm --clean --onefile --console --name "FTZ_OfflineEngine" --distpath "." tools/ftz_offline_engine.py
+          $crtArgs = @()
+          foreach ($dll in 'msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','vcomp140.dll','concrt140.dll') {
+            $p = Join-Path $env:SystemRoot "System32\$dll"
+            if (Test-Path $p) { $crtArgs += "--add-binary"; $crtArgs += "$p;." }
+          }
+          python -m PyInstaller --noconfirm --clean --onefile --console --name "FTZ_OfflineEngine" --distpath "." --exclude-module torch --exclude-module transformers --exclude-module huggingface_hub @crtArgs tools/ftz_offline_engine.py
 
       - name: Convert and package high-quality OPUS-MT tc-big EN<->TR models
         shell: pwsh

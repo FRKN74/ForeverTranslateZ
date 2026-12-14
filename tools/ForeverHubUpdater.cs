@@ -438,7 +438,8 @@ namespace ForeverHubUpdaterApp
                     Match mTag = Regex.Match(json, @"""tag_name""\s*:\s*""([^""]+)""");
                     if (mTag.Success) a.RemoteVersion = mTag.Groups[1].Value.Trim().TrimStart('v', 'V');
 
-                    Match mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.zip)""");
+                    Match mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/" + Regex.Escape(a.FolderName) + @"-[^""/]+\.zip)""");
+                    if (!mZip.Success) mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.zip)""");
                     a.RemoteZipUrl = mZip.Success
                         ? mZip.Groups[1].Value
                         : "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/archive/refs/heads/main.zip";
@@ -606,6 +607,38 @@ namespace ForeverHubUpdaterApp
             }
         }
 
+        private static void DownloadWithProgress(string url, string destPath, Action<int> onPercent)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "ForeverHubUpdater/1.0";
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 60000;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream netStream = resp.GetResponseStream())
+            using (FileStream fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                long total = resp.ContentLength;
+                long done = 0;
+                int lastPct = -1;
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = netStream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    fs.Write(buf, 0, n);
+                    done += n;
+                    if (total > 0 && onPercent != null)
+                    {
+                        int pct = (int)((done * 100L) / total);
+                        if (pct >= lastPct + 20 || pct == 100)
+                        {
+                            lastPct = pct;
+                            onPercent(pct);
+                        }
+                    }
+                }
+            }
+        }
+
         private void EnsureOfflineEngineAndModelsSync(AddonEntry a)
         {
             string localDir = Path.Combine(
@@ -627,11 +660,10 @@ namespace ForeverHubUpdaterApp
                 catch { }
                 string engineUrl = "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/releases/latest/download/FTZ_OfflineEngine.exe";
                 SafeLog("Offline ceviri motoru indiriliyor (~43 MB)...", colGold);
-                using (WebClient wc = new WebClient())
+                DownloadWithProgress(engineUrl, engineDest, delegate(int pct)
                 {
-                    wc.Headers.Add("User-Agent", "ForeverHubUpdater/1.0");
-                    wc.DownloadFile(engineUrl, engineDest);
-                }
+                    SafeLog("Offline motor: %" + pct, colGold);
+                });
                 SafeLog("Offline motor hazir -> " + engineDest, colGreen);
             }
 
@@ -651,17 +683,16 @@ namespace ForeverHubUpdaterApp
                 if (File.Exists(Path.Combine(targetDir, "model.bin")) && File.Exists(Path.Combine(targetDir, "source.spm")))
                     continue;
 
-                SafeLog("Yuksek kaliteli dil modeli indiriliyor (" + pairName + ", tek seferlik)...", colGold);
+                SafeLog("Yuksek kaliteli dil modeli indiriliyor (" + pairName + ", ~208 MB, tek seferlik)...", colGold);
                 string tmpZip = Path.Combine(modelsDir, pairName + ".zip");
                 string tmpExt = Path.Combine(modelsDir, "_tmp_" + pairName);
                 try
                 {
                     if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true);
-                    using (WebClient wc = new WebClient())
+                    DownloadWithProgress(modelUrl, tmpZip, delegate(int pct)
                     {
-                        wc.Headers.Add("User-Agent", "ForeverHubUpdater/1.0");
-                        wc.DownloadFile(modelUrl, tmpZip);
-                    }
+                        SafeLog("HD dil modeli (" + pairName + "): %" + pct, colGold);
+                    });
                     ZipFile.ExtractToDirectory(tmpZip, tmpExt);
                     string[] modelBins = Directory.GetFiles(tmpExt, "model.bin", SearchOption.AllDirectories);
                     if (modelBins.Length > 0)

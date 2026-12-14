@@ -980,7 +980,16 @@ namespace ForeverTranslateApp
         private readonly Color colRedBg = Color.FromArgb(45, 21, 25);
         private readonly Color colBtn = Color.FromArgb(38, 46, 66);
 
-        private const string APP_VERSION = "2.3.1";
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private const string APP_VERSION = "2.3.2";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -1082,9 +1091,189 @@ namespace ForeverTranslateApp
             StartFocusWatcher();
             UpdateOverlayVisibility();
             offlineEngine = new OfflineEngineClient(delegate(string m) { SafeLog(m, colCyan); });
-            offlineEngine.PrewarmAsync();
             StartTranslateWorker();
+            EnsureSelfHealingAssetsAsync();
             CheckForUpdatesAsync(false);
+        }
+
+        private void SafeOverlayInfo(string msg, Color color)
+        {
+            SafeLog(msg, color);
+            if (this.IsHandleCreated)
+            {
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (overlay != null)
+                        overlay.AddMessage("genel", "Bilgi", color, "Sistem", "", msg);
+                });
+            }
+        }
+
+        private static bool DownloadWithProgress(string url, string destPath, Action<int> onPercent)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "ForeverTranslate/" + APP_VERSION;
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 60000;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream netStream = resp.GetResponseStream())
+            using (FileStream fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                long total = resp.ContentLength;
+                long done = 0;
+                int lastPct = -1;
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = netStream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    fs.Write(buf, 0, n);
+                    done += n;
+                    if (total > 0 && onPercent != null)
+                    {
+                        int pct = (int)((done * 100L) / total);
+                        if (pct >= lastPct + 20 || pct == 100)
+                        {
+                            lastPct = pct;
+                            onPercent(pct);
+                        }
+                    }
+                }
+            }
+            return File.Exists(destPath) && new FileInfo(destPath).Length > 1024;
+        }
+
+        private static void CopyDirRecursive(string srcDir, string dstDir)
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (string file in Directory.GetFiles(srcDir))
+                File.Copy(file, Path.Combine(dstDir, Path.GetFileName(file)), true);
+            foreach (string sub in Directory.GetDirectories(srcDir))
+                CopyDirRecursive(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+        }
+
+        private void EnsureSelfHealingAssetsAsync()
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string localDir = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "ForeverTranslateZ");
+                    string modelsDir = Path.Combine(localDir, "models");
+                    Directory.CreateDirectory(modelsDir);
+
+                    string enginePath = Path.Combine(localDir, "FTZ_OfflineEngine.exe");
+                    string baseUrl = "https://github.com/" + GITHUB_REPO + "/releases/latest/download/";
+                    bool downloadedAnything = false;
+
+                    // 1. Auto-download FTZ_OfflineEngine.exe if missing
+                    if (!File.Exists(enginePath) || new FileInfo(enginePath).Length < 5000000)
+                    {
+                        SafeOverlayInfo("Ilk kurulum: Offline ceviri motoru indiriliyor (~43 MB)...", colGold);
+                        string tmpExe = enginePath + ".tmp";
+                        if (DownloadWithProgress(baseUrl + "FTZ_OfflineEngine.exe", tmpExe, delegate(int pct)
+                        {
+                            SafeLog("Offline motor indiriliyor: %" + pct, colGold);
+                        }))
+                        {
+                            if (File.Exists(enginePath)) File.Delete(enginePath);
+                            File.Move(tmpExe, enginePath);
+                            downloadedAnything = true;
+                            SafeOverlayInfo("Offline ceviri motoru kuruldu!", colGreen);
+                        }
+                    }
+
+                    // 2. Auto-download HD tc-big models if no models are installed
+                    bool hasEnTr = File.Exists(Path.Combine(modelsDir, "en_tr_big", "model.bin"))
+                        || File.Exists(Path.Combine(modelsDir, "en_tr", "model", "model.bin"));
+                    bool hasTrEn = File.Exists(Path.Combine(modelsDir, "tr_en_big", "model.bin"))
+                        || File.Exists(Path.Combine(modelsDir, "tr_en", "model", "model.bin"));
+
+                    string[][] bigPairs = new string[][]
+                    {
+                        new string[] { "en_tr_big", "FTZ_Models_en_tr_big.zip", hasEnTr ? "1" : "0" },
+                        new string[] { "tr_en_big", "FTZ_Models_tr_en_big.zip", hasTrEn ? "1" : "0" }
+                    };
+                    foreach (string[] pair in bigPairs)
+                    {
+                        if (pair[2] == "1") continue;
+                        string pairName = pair[0];
+                        string zipName = pair[1];
+                        string targetDir = Path.Combine(modelsDir, pairName);
+                        string tmpZip = Path.Combine(modelsDir, pairName + ".zip");
+                        string tmpExt = Path.Combine(modelsDir, "_tmp_" + pairName);
+                        try
+                        {
+                            if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true);
+                            SafeOverlayInfo("Ilk kurulum: HD dil modeli indiriliyor (" + pairName + ")...", colGold);
+                            DownloadWithProgress(baseUrl + zipName, tmpZip, delegate(int pct)
+                            {
+                                SafeOverlayInfo("Dil modeli (" + pairName + "): %" + pct, colGold);
+                            });
+                            ZipFile.ExtractToDirectory(tmpZip, tmpExt);
+                            string[] bins = Directory.GetFiles(tmpExt, "model.bin", SearchOption.AllDirectories);
+                            if (bins.Length > 0)
+                            {
+                                string root = Path.GetDirectoryName(bins[0]);
+                                if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                                CopyDirRecursive(root, targetDir);
+                                downloadedAnything = true;
+                                SafeOverlayInfo("HD dil modeli hazir: " + pairName, colGreen);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            SafeOverlayInfo("Model indirme hatasi (" + pairName + "): " + ex.Message, colRed);
+                        }
+                        finally
+                        {
+                            try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                            try { if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true); } catch { }
+                        }
+                    }
+
+                    // 3. Auto-install WoW addon if WoW AddOns dir is found and addon is missing
+                    string addonsDir = DetectAddOnsDir();
+                    if (!string.IsNullOrEmpty(addonsDir))
+                    {
+                        string tocPath = Path.Combine(addonsDir, "ForeverTranslateZ", "ForeverTranslateZ.toc");
+                        if (!File.Exists(tocPath))
+                        {
+                            string tmpDir = Path.Combine(Path.GetTempPath(), "FTZ_AutoAddon_" + Guid.NewGuid().ToString("N"));
+                            Directory.CreateDirectory(tmpDir);
+                            try
+                            {
+                                string zipFile = Path.Combine(tmpDir, "addon.zip");
+                                string extDir = Path.Combine(tmpDir, "ext");
+                                SafeOverlayInfo("WoW eklentisi eksik — otomatik kuruluyor...", colGold);
+                                DownloadWithProgress("https://github.com/" + GITHUB_REPO + "/archive/refs/heads/main.zip", zipFile, null);
+                                ZipFile.ExtractToDirectory(zipFile, extDir);
+                                string[] tocs = Directory.GetFiles(extDir, "ForeverTranslateZ.toc", SearchOption.AllDirectories);
+                                if (tocs.Length > 0)
+                                {
+                                    string srcAddon = Path.GetDirectoryName(tocs[0]);
+                                    string dstAddon = Path.Combine(addonsDir, "ForeverTranslateZ");
+                                    if (Directory.Exists(dstAddon)) Directory.Delete(dstAddon, true);
+                                    CopyDirRecursive(srcAddon, dstAddon);
+                                    SafeOverlayInfo("WoW eklentisi kuruldu! Oyunda /reload yazin.", colGreen);
+                                }
+                            }
+                            catch { }
+                            finally { try { Directory.Delete(tmpDir, true); } catch { } }
+                        }
+                    }
+
+                    if (offlineEngine != null) offlineEngine.PrewarmAsync();
+                    if (downloadedAnything)
+                        SafeOverlayInfo("Ilk kurulum tamamlandi — ceviri hazir!", colGreen);
+                }
+                catch (Exception ex)
+                {
+                    SafeLog("Otomatik kurulum hatasi: " + ex.Message, colRed);
+                    if (offlineEngine != null) offlineEngine.PrewarmAsync();
+                }
+            });
         }
 
         private void CheckForUpdatesAsync(bool manual)
@@ -1110,7 +1299,8 @@ namespace ForeverTranslateApp
                             return;
                         }
 
-                        Match mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.zip)""");
+                        Match mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/ForeverTranslateZ-[^""/]+\.zip)""");
+                        if (!mZip.Success) mZip = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+\.zip)""");
                         Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/ForeverTranslateZ\.exe)""");
                         if (!mExe.Success) mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""([^""]+/ForeverTranslateZ-[^""/]+\.exe)""");
                         string zipUrl = mZip.Success ? mZip.Groups[1].Value : null;
@@ -1198,8 +1388,49 @@ namespace ForeverTranslateApp
             });
         }
 
+        private static string TryDetectRunningWowFlavorDir()
+        {
+            string[] names = { "Wow", "WowClassic", "WowB", "WowT" };
+            foreach (string n in names)
+            {
+                Process[] procs;
+                try { procs = Process.GetProcessesByName(n); } catch { continue; }
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        IntPtr h = OpenProcess(0x1000, false, (uint)p.Id);
+                        if (h != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                StringBuilder sb = new StringBuilder(1024);
+                                int sz = sb.Capacity;
+                                if (QueryFullProcessImageName(h, 0, sb, ref sz) && sz > 0)
+                                {
+                                    string dir = Path.GetDirectoryName(sb.ToString());
+                                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                                        return dir;
+                                }
+                            }
+                            finally { CloseHandle(h); }
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            return null;
+        }
+
         private string DetectAddOnsDir()
         {
+            string runningDir = TryDetectRunningWowFlavorDir();
+            if (!string.IsNullOrEmpty(runningDir))
+            {
+                string addons = Path.Combine(runningDir, "Interface", "AddOns");
+                if (Directory.Exists(addons)) return addons;
+            }
             string logPath = txtLogPath != null ? txtLogPath.Text.Trim() : "";
             if (!string.IsNullOrEmpty(logPath))
             {
@@ -1214,8 +1445,16 @@ namespace ForeverTranslateApp
                     }
                 }
             }
-            string fallback = @"C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns";
-            return Directory.Exists(fallback) ? fallback : null;
+            string[] fallbacks = new string[]
+            {
+                @"C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns",
+                @"D:\World of Warcraft\_forever_\Interface\AddOns",
+                @"D:\Games\World of Warcraft\_forever_\Interface\AddOns",
+                @"E:\World of Warcraft\_forever_\Interface\AddOns"
+            };
+            foreach (string fb in fallbacks)
+                if (Directory.Exists(fb)) return fb;
+            return null;
         }
 
         private static int CompareSemVer(string a, string b)
@@ -1703,9 +1942,22 @@ namespace ForeverTranslateApp
 
         private void DetectChatLogPath()
         {
+            string runningDir = TryDetectRunningWowFlavorDir();
+            if (!string.IsNullOrEmpty(runningDir))
+            {
+                string liveLog = Path.Combine(runningDir, "Logs", "WoWChatLog.txt");
+                if (File.Exists(liveLog) || Directory.Exists(Path.GetDirectoryName(liveLog)))
+                {
+                    txtLogPath.Text = liveLog;
+                    return;
+                }
+            }
             string[] candidates = new string[]
             {
                 @"C:\Program Files (x86)\World of Warcraft\_forever_\Logs\WoWChatLog.txt",
+                @"D:\World of Warcraft\_forever_\Logs\WoWChatLog.txt",
+                @"D:\Games\World of Warcraft\_forever_\Logs\WoWChatLog.txt",
+                @"E:\World of Warcraft\_forever_\Logs\WoWChatLog.txt",
                 @"C:\Program Files (x86)\World of Warcraft\_classic_era_\Logs\WoWChatLog.txt",
                 @"C:\Program Files (x86)\World of Warcraft\_classic_\Logs\WoWChatLog.txt",
                 @"C:\Program Files (x86)\World of Warcraft\_retail_\Logs\WoWChatLog.txt",

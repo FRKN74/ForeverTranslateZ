@@ -3,6 +3,12 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.3.2] - 2026-12-14
+### Fixed & Added
+- **Self-Healing Auto-Setup inside `ForeverTranslateZ.exe`:** On startup, if `FTZ_OfflineEngine.exe`, HD `tc-big` models (`en_tr_big` / `tr_en_big`), or the WoW `ForeverTranslateZ` addon are missing (e.g. after updating via an older updater or sharing the `.exe` directly), `ForeverTranslateZ.exe` now automatically downloads and installs them with live `%` progress in the overlay and log.
+- **Any-Drive WoW Auto-Detection:** Detects the live running `Wow.exe` path (`C:`, `D:`, `E:`, or custom folders) via `QueryFullProcessImageName` for automatic AddOns installation and chat log fallback.
+- **Hub Updater Progress & Regex Fix:** `ForeverHub_Updater.exe` now displays live `%` download progress for the 208 MB model packages and matches the addon `.zip` specifically by addon folder name.
+
 ## [2.3.1] - 2026-12-13
 ### Improved
 - **WoW-Native Translucent Chat Overlay:** Redesigned the live Turkish chat overlay with obsidian dark glass (`#06070A`), warm bronze/gold borders, slim WoW-style gold-underlined tabs, authentic Blizzard channel colors, and `60%` default resting opacity that smoothly brightens on hover.

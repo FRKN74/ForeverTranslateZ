@@ -21,6 +21,26 @@ namespace ForeverHubUpdaterApp
         [STAThread]
         static void Main()
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
+            {
+                try
+                {
+                    MessageBox.Show("Islem sirasinda hata olustu:\n\n" + e.Exception.Message + "\n\nYonetici olarak calistirmayi deneyebilirsiniz.",
+                        "ForeverHub", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                catch { }
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                try
+                {
+                    Exception ex = e.ExceptionObject as Exception;
+                    if (ex != null)
+                        MessageBox.Show("Beklenmeyen hata:\n\n" + ex.Message, "ForeverHub", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                catch { }
+            };
             try { SetProcessDPIAware(); } catch { }
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12; } catch { }
             Application.EnableVisualStyles();
@@ -468,11 +488,18 @@ namespace ForeverHubUpdaterApp
         private void InstallOrUpdateAsync(AddonEntry a)
         {
             if (isBusy) return;
+            string addonsDir = GetAddOnsDir();
+            if (string.IsNullOrEmpty(addonsDir))
+            {
+                Log("Lutfen once WoW klasorunu secin.", colRed);
+                return;
+            }
             isBusy = true;
             SetBusyButtons(true);
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { InstallAddonSync(a); }
+                try { InstallAddonSync(a, addonsDir); }
+                catch (Exception ex) { SafeLog("Kurulum hatasi: " + ex.Message, colRed); }
                 finally
                 {
                     SafeUI(delegate { isBusy = false; SetBusyButtons(false); RefreshAllLocal(); });
@@ -483,14 +510,21 @@ namespace ForeverHubUpdaterApp
         private void UpdateAllAsync()
         {
             if (isBusy) return;
+            string addonsDir = GetAddOnsDir();
+            if (string.IsNullOrEmpty(addonsDir))
+            {
+                Log("Lutfen once WoW klasorunu secin.", colRed);
+                return;
+            }
             isBusy = true;
             SetBusyButtons(true);
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    foreach (AddonEntry a in addons) InstallAddonSync(a);
+                    foreach (AddonEntry a in addons) InstallAddonSync(a, addonsDir);
                 }
+                catch (Exception ex) { SafeLog("Guncelleme hatasi: " + ex.Message, colRed); }
                 finally
                 {
                     SafeUI(delegate { isBusy = false; SetBusyButtons(false); RefreshAllLocal(); });
@@ -498,24 +532,23 @@ namespace ForeverHubUpdaterApp
             });
         }
 
-        private void InstallAddonSync(AddonEntry a)
+        private void InstallAddonSync(AddonEntry a, string addonsDir)
         {
-            string addonsDir = GetAddOnsDir();
-            if (string.IsNullOrEmpty(addonsDir))
-            {
-                SafeLog("Lutfen once WoW klasorunu secin.", colRed);
-                return;
-            }
-            Directory.CreateDirectory(addonsDir);
-
-            string url = string.IsNullOrEmpty(a.RemoteZipUrl)
-                ? "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/archive/refs/heads/main.zip"
-                : a.RemoteZipUrl;
-
             string tmp = Path.Combine(Path.GetTempPath(), "ForeverHub_" + a.Id + "_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tmp);
             try
             {
+                if (string.IsNullOrEmpty(addonsDir))
+                {
+                    SafeLog("Lutfen once WoW klasorunu secin.", colRed);
+                    return;
+                }
+                Directory.CreateDirectory(addonsDir);
+                Directory.CreateDirectory(tmp);
+
+                string url = string.IsNullOrEmpty(a.RemoteZipUrl)
+                    ? "https://github.com/" + a.GitHubOwner + "/" + a.GitHubRepo + "/archive/refs/heads/main.zip"
+                    : a.RemoteZipUrl;
+
                 string zipPath = Path.Combine(tmp, "pkg.zip");
                 string extDir = Path.Combine(tmp, "extracted");
                 SafeLog(a.DisplayName + " indiriliyor...", colGold);
@@ -548,13 +581,17 @@ namespace ForeverHubUpdaterApp
                     DownloadCompanionExeSync(a);
                 }
             }
+            catch (UnauthorizedAccessException)
+            {
+                SafeLog("WoW klasorune yazma izni yok! ForeverHub_Updater.exe'ye sag tiklayip 'Yonetici olarak calistir' secin.", colRed);
+            }
             catch (Exception ex)
             {
                 SafeLog(a.DisplayName + " kurulum hatasi: " + ex.Message, colRed);
             }
             finally
             {
-                try { Directory.Delete(tmp, true); } catch { }
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
             }
         }
 
@@ -873,7 +910,16 @@ namespace ForeverHubUpdaterApp
 
         private void SafeUI(Action act)
         {
-            if (this.IsHandleCreated) this.BeginInvoke((MethodInvoker)delegate { act(); });
+            if (this.IsDisposed || !this.IsHandleCreated) return;
+            try
+            {
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (this.IsDisposed) return;
+                    try { act(); } catch { }
+                });
+            }
+            catch { }
         }
 
         private void SafeLog(string msg, Color color) { SafeUI(delegate { Log(msg, color); }); }

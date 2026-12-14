@@ -3,6 +3,11 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.3.3] - 2026-12-14
+### Fixed
+- **Eliminated `.NET Framework` Unhandled Exception on Update:** Wrapped directory creation, cross-thread UI reads, and `SafeUI` callbacks in `ForeverHub_Updater.exe` and `ForeverTranslateZ.exe` with thread-safe guards, explicit `UnauthorizedAccessException` handling for `Program Files (x86)`, and global `Application.ThreadException` / `AppDomain.UnhandledException` handlers.
+- **Antivirus-Safe Self-Update:** Replaced `%TEMP%\swap.bat` execution with direct `cmd.exe` invocation inside a guarded UI callback so Windows Defender / SmartScreen script blocks never crash the updater.
+
 ## [2.3.2] - 2026-12-14
 ### Fixed & Added
 - **Self-Healing Auto-Setup inside `ForeverTranslateZ.exe`:** On startup, if `FTZ_OfflineEngine.exe`, HD `tc-big` models (`en_tr_big` / `tr_en_big`), or the WoW `ForeverTranslateZ` addon are missing (e.g. after updating via an older updater or sharing the `.exe` directly), `ForeverTranslateZ.exe` now automatically downloads and installs them with live `%` progress in the overlay and log.

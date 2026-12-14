@@ -24,6 +24,26 @@ namespace ForeverTranslateApp
         [STAThread]
         static void Main()
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
+            {
+                try
+                {
+                    MessageBox.Show("Islem sirasinda hata olustu:\n\n" + e.Exception.Message,
+                        "Forever Translate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                catch { }
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                try
+                {
+                    Exception ex = e.ExceptionObject as Exception;
+                    if (ex != null)
+                        MessageBox.Show("Beklenmeyen hata:\n\n" + ex.Message, "Forever Translate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                catch { }
+            };
             bool createdNew;
             using (Mutex mutex = new Mutex(true, "ForeverTranslate_SingleInstance", out createdNew))
             {
@@ -989,7 +1009,7 @@ namespace ForeverTranslateApp
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
 
-        private const string APP_VERSION = "2.3.2";
+        private const string APP_VERSION = "2.3.3";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;
@@ -1336,26 +1356,44 @@ namespace ForeverTranslateApp
                     string tmpDir = Path.Combine(Path.GetTempPath(), "ForeverTranslate_Update_" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(tmpDir);
 
-                    // 1. Update Addon into WoW AddOns folder
+                    // 1. Update Addon into WoW AddOns folder (best-effort; never abort EXE update if Program Files needs admin)
                     if (!string.IsNullOrEmpty(zipUrl))
                     {
-                        string zipPath = Path.Combine(tmpDir, "addon.zip");
-                        using (WebClient wc = new WebClient())
+                        try
                         {
-                            wc.Headers.Add("User-Agent", "ForeverTranslate/" + APP_VERSION);
-                            wc.DownloadFile(zipUrl, zipPath);
+                            string zipPath = Path.Combine(tmpDir, "addon.zip");
+                            string extDir = Path.Combine(tmpDir, "ext");
+                            using (WebClient wc = new WebClient())
+                            {
+                                wc.Headers.Add("User-Agent", "ForeverTranslate/" + APP_VERSION);
+                                wc.DownloadFile(zipUrl, zipPath);
+                            }
+                            string addonsDir = DetectAddOnsDir();
+                            if (!string.IsNullOrEmpty(addonsDir))
+                            {
+                                ZipFile.ExtractToDirectory(zipPath, extDir);
+                                string[] tocs = Directory.GetFiles(extDir, "ForeverTranslateZ.toc", SearchOption.AllDirectories);
+                                if (tocs.Length > 0)
+                                {
+                                    string srcAddon = Path.GetDirectoryName(tocs[0]);
+                                    string targetAddon = Path.Combine(addonsDir, "ForeverTranslateZ");
+                                    if (Directory.Exists(targetAddon)) Directory.Delete(targetAddon, true);
+                                    CopyDirRecursive(srcAddon, targetAddon);
+                                    SafeLog("Addon guncellendi: " + targetAddon, colGreen);
+                                }
+                            }
                         }
-                        string addonsDir = DetectAddOnsDir();
-                        if (!string.IsNullOrEmpty(addonsDir))
+                        catch (UnauthorizedAccessException)
                         {
-                            string targetAddon = Path.Combine(addonsDir, "ForeverTranslateZ");
-                            if (Directory.Exists(targetAddon)) Directory.Delete(targetAddon, true);
-                            ZipFile.ExtractToDirectory(zipPath, addonsDir);
-                            SafeLog("Addon guncellendi: " + targetAddon, colGreen);
+                            SafeLog("WoW eklentisi icin yonetici izni gerekli; uygulama guncellenmeye devam ediyor.", colGold);
+                        }
+                        catch (Exception exAddon)
+                        {
+                            SafeLog("Addon guncelleme uyarisi: " + exAddon.Message, colGold);
                         }
                     }
 
-                    // 2. Self-update EXE via tiny swap script
+                    // 2. Self-update EXE via cmd.exe (avoids antivirus blocking temp .bat scripts)
                     if (!string.IsNullOrEmpty(exeUrl))
                     {
                         string currentExe = Process.GetCurrentProcess().MainModule.FileName;
@@ -1365,20 +1403,33 @@ namespace ForeverTranslateApp
                             wc.Headers.Add("User-Agent", "ForeverTranslate/" + APP_VERSION);
                             wc.DownloadFile(exeUrl, newExe);
                         }
-                        string batPath = Path.Combine(tmpDir, "swap.bat");
-                        string bat = "@echo off\r\n"
-                            + "timeout /t 2 /nobreak >nul\r\n"
-                            + "copy /Y \"" + newExe + "\" \"" + currentExe + "\" >nul\r\n"
-                            + "start \"\" \"" + currentExe + "\"\r\n"
-                            + "rmdir /S /Q \"" + tmpDir + "\" >nul 2>&1\r\n";
-                        File.WriteAllText(batPath, bat, Encoding.Default);
+                        string cmdArgs = "/C timeout /t 2 /nobreak >nul & copy /Y \"" + newExe + "\" \"" + currentExe + "\" >nul & start \"\" \"" + currentExe + "\" & rmdir /S /Q \"" + tmpDir + "\" >nul 2>&1";
 
-                        this.BeginInvoke((MethodInvoker)delegate
+                        if (this.IsHandleCreated && !this.IsDisposed)
                         {
-                            forceExit = true;
-                            Process.Start(new ProcessStartInfo { FileName = batPath, WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true });
-                            Application.Exit();
-                        });
+                            this.BeginInvoke((MethodInvoker)delegate
+                            {
+                                try
+                                {
+                                    forceExit = true;
+                                    Process.Start(new ProcessStartInfo
+                                    {
+                                        FileName = "cmd.exe",
+                                        Arguments = cmdArgs,
+                                        WindowStyle = ProcessWindowStyle.Hidden,
+                                        CreateNoWindow = true,
+                                        UseShellExecute = false
+                                    });
+                                    Application.Exit();
+                                }
+                                catch (Exception exStart)
+                                {
+                                    forceExit = false;
+                                    MessageBox.Show("Otomatik yeniden baslatma engellendi (" + exStart.Message + ").\nYeni dosya hazir: " + newExe,
+                                        "Forever Translate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                }
+                            });
+                        }
                     }
                 }
                 catch (Exception ex)

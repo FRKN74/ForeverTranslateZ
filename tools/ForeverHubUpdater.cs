@@ -121,7 +121,7 @@ namespace ForeverHubUpdaterApp
             {
                 Id = "forevertranslatez",
                 DisplayName = "ForeverTranslateZ",
-                Description = "Canli 4 sekmeli EN <-> TR sohbet overlay'i, [TR] linki ve Alt+T/Ctrl+T cevirici.",
+                Description = "Canli 4 sekmeli EN <-> TR sohbet overlay'i ve Alt+T/Ctrl+T cevirici (orijinal sohbete dokunmaz).",
                 GitHubOwner = "FRKN74",
                 GitHubRepo = "ForeverTranslateZ",
                 FolderName = "ForeverTranslateZ",

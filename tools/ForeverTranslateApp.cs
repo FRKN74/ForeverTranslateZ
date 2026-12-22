@@ -1009,7 +1009,7 @@ namespace ForeverTranslateApp
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
 
-        private const string APP_VERSION = "2.3.4";
+        private const string APP_VERSION = "2.3.5";
         private const string GITHUB_REPO = "FRKN74/ForeverTranslateZ";
 
         private readonly string cfgPath;

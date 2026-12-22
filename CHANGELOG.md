@@ -3,6 +3,10 @@
 All notable changes to **Forever Translate** will be documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.3.5] - 2026-12-23
+### Changed & Fixed
+- **100% Untouched Native WoW Chat:** Removed `ChatTranslateLink.lua` (`[TR]` chat prefix and `SetItemRef` / `ChatFrame_AddMessageEventFilter` hooks) so WoW's built-in chat remains completely original and native profession/item links work without interference.
+
 ## [2.3.4] - 2026-12-14
 ### Fixed & Added
 - **Fixed Turkish/Unicode Windows Username Crash (`FTZ_OfflineEngine.exe` v4):** Fixed `SentencePieceProcessor` and `CTranslate2` C++ ANSI path crashes on Windows accounts with non-ASCII characters (e.g. `Çağrı`, `Ömer`, `Şahin`, `İbrahim`) by loading SentencePiece from Unicode byte streams in RAM and loading CTranslate2 via `SetCurrentDirectoryW` + `"."` relative ASCII paths.

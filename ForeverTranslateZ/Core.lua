@@ -6,11 +6,10 @@
 local addonName, NS = ...
 
 NS.ADDON_NAME = addonName
-NS.VERSION = "2.3.4"
+NS.VERSION = "2.3.5"
 NS.PREFIX = "|cff00d4ff[FTZ]|r "
 
 NS.DEFAULTS = {
-    showChatTrLink = true,
     autoChatLog = true,
 }
 
@@ -74,10 +73,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         SLASH_FOREVERTRANSLATEZ2 = "/forevertranslatez"
         SlashCmdList["FOREVERTRANSLATEZ"] = function(raw)
             local cmd = (raw or ""):match("^%s*(%S*)"):lower()
-            if cmd == "toggle" or cmd == "link" then
-                NS.db.showChatTrLink = not NS.db.showChatTrLink
-                NS:Print("[TR] chat linki: " .. (NS.db.showChatTrLink and "|cff00ff00ACIK|r" or "|cffff4444KAPALI|r"))
-            elseif cmd == "chatlog" then
+            if cmd == "chatlog" then
                 NS.db.autoChatLog = not NS.db.autoChatLog
                 if type(LoggingChat) == "function" then
                     LoggingChat(NS.db.autoChatLog and 1 or 0)
@@ -94,16 +90,16 @@ frame:SetScript("OnEvent", function(_, event, arg1)
                 NS:Print("=== Sistem Kontrolu (v" .. NS.VERSION .. ") ===")
                 NS:Print("1. Istemci: " .. tostring(v) .. " (" .. tostring(build) .. ", TOC " .. tostring(toc) .. ") Ekran: " .. tostring(pw) .. "x" .. tostring(ph))
                 NS:Print("2. Canli Kopru Frame: " .. (bf and "|cff00ff00HAZIR|r" or "|cffff4444YOK (/reload atin)|r"))
-                NS:Print("3. Otomatik /chatlog: " .. (logOn and "|cff00ff00AKTIF|r" or "|cffffaa00KAPALI|r") .. " | [TR] Linki: " .. ((NS.db and NS.db.showChatTrLink) and "|cff00ff00AKTIF|r" or "|cffffaa00KAPALI|r"))
+                NS:Print("3. Otomatik /chatlog: " .. (logOn and "|cff00ff00AKTIF|r" or "|cffffaa00KAPALI|r") .. " | Oyun Chati: |cff00ff00%100 ORIJINAL|r")
                 if NS.Bridge and NS.Bridge.SendTest then NS.Bridge:SendTest() end
             elseif cmd == "version" then
                 local v, _, _, toc = GetBuildInfo()
                 NS:Print(string.format("ForeverTranslateZ v%s (Istemci %s / TOC %s)", NS.VERSION, tostring(v), tostring(toc)))
             else
-                NS:Print("v" .. NS.VERSION .. " — /ftr kontrol (tanilama) | /ftr test | /ftr toggle | /ftr chatlog")
+                NS:Print("v" .. NS.VERSION .. " — /ftr kontrol (tanilama) | /ftr test | /ftr chatlog")
             end
         end
 
-        NS:Print("v" .. NS.VERSION .. " yuklendi. Chatte [TR] -> Alt+R | Yazarken Alt+T (veya Ctrl+T) | Yardim: /ftr")
+        NS:Print("v" .. NS.VERSION .. " yuklendi (Orijinal sohbet korunuyor). Yazarken Alt+T / Ctrl+T | Yardim: /ftr")
     end
 end)
